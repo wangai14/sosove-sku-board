@@ -1,0 +1,225 @@
+{
+  "page": {
+    "page": 24,
+    "role": "痛点5",
+    "focusSlot": "main:4",
+    "sourcePointIndex": 5,
+    "sourcePointVerbatim": "（ターゲットの悩み：朝は時間がない）\n\nキャッチコピー\nジャケット1枚で違う場面へ\n\n商品特長\n羽織りの有無によって、同じ一着を別の場面に合わせられる。\n\nLPビジュアル提案\nオフィスと休日の例を同じ角度から撮る。",
+    "headline": "朝のコーデ迷いゼロへ",
+    "copyLabels": [
+      "オフィス↔休日",
+      "オフィス",
+      "休日"
+    ],
+    "sourceIntent": {
+      "sourcePointIndex": 5,
+      "sourceQuote": "羽織りの有無によって、同じ一着を別の場面に合わせられる。",
+      "customerProblem": "Morning time shortage and difficulty balancing work and private life.",
+      "mechanism": "One jumpsuit can be layered with a jacket for a business look or worn alone for a casual holiday look.",
+      "observableOutcome": "With a jacket, the jumpsuit looks business-appropriate; without a jacket, it looks casual and holiday-ready.",
+      "baseline": "Separate tops and bottoms that require time to coordinate."
+    },
+    "productIdentityContract": "[CURRENT PRODUCT IDENTITY] Fictional white V-neck jumpsuit with broad trouser legs and a raised waist seam. Preserve its outline in product views only.",
+    "jp25ReferenceMode": "textDesign",
+    "jp25RenderContractVersion": "jp25-render-v1",
+    "size": "1500x2000"
+  },
+  "candidate": {
+    "shotConcept": "In a bedroom on a busy morning, a symmetric left/right split: left shows the same 40s woman standing rigidly with two blouses in hand and a skirt laid out, frowning in indecision; right shows her in the white jumpsuit wearing a jacket, relaxed and smiling.",
+    "evidenceDirection": "左パネルは一般的なセパレート上下の調整に迷う姿、右パネルは同一モデルが白いワンピース単体を着用し、ジャケットを羽織る動作でシーン切替を示す",
+    "actionDirection": "Left: she holds a blouse in each hand and looks down at the skirt, brow furrowed in indecision. Right: she stands wearing the white jumpsuit with the jacket already on, calm and smiling.",
+    "camera": "50mm、アイレベル、左右対称、全身",
+    "lighting": "柔らかな窓光、5000K、左右同一露出",
+    "spatialPlan": "Left/right two-panel split, headline at the top, labels at the bottom, gaze flowing left to right.",
+    "modulePlan": "SECTION_HEADER: 「朝のコーデ迷いゼロへ」; SINGLE_PAIN_PHOTO: 左に迷い、右に解決",
+    "composition": "左/右2分割、#e5e8ef背景、視線は左から右へ",
+    "materialRendering": "自然な肌質、生地の織り目と縫い目、ドレープを忠実に",
+    "localizedHeadline": "朝のコーデ迷いゼロへ",
+    "riskControls": [
+      "左パネルは製品ではなく一般的なセパレートを着用",
+      "右パネルの製品は白のワンピースで統一"
+    ],
+    "companyPromptLayers": {
+      "taskAnchor": "Prove in one image that the white jumpsuit ends morning coordination indecision and switches between office and holiday.",
+      "emotionAnchor": "Left: hurry and indecision. Right: ease and composure.",
+      "visualNarrative": "A busy morning in a bedroom. A 40s Japanese woman compares a skirt spread on the bed with the two blouses in her hands, frowning in indecision; the clock advances and pre-work hurry shows on her face. This is the everyday baseline. In the right panel the same woman wears the white V-neck wide-leg jumpsuit with the jacket already on, smiling calmly. The left indecision and the right composure are contrasted with the same person and same camera position, visually showing the one-piece finish.",
+      "layoutAndCopy": "Top headline: 「朝のコーデ迷いゼロへ」. Left label 「オフィス」, right label 「休日」, bottom sub-label 「オフィス↔休日」. Read the change in morning preparation through the left/right comparison.",
+      "colorScheme": "Background #e5e8ef, white #f4f5f7 jumpsuit, black #1c1c1c jacket accent.",
+      "styleDirection": "Natural light documentary, calm tone.",
+      "hardConstraints": "The product is the white jumpsuit in both panels; identical lighting and exposure on both sides; no animation."
+    },
+    "approvedCopy": {
+      "headline": "朝のコーデ迷いゼロへ",
+      "labels": [
+        "オフィス↔休日",
+        "オフィス",
+        "休日"
+      ]
+    }
+  },
+  "analysis": {
+    "_jp25PhotographyPlan": {
+      "pages": [
+        {
+          "page": 24,
+          "scene": "Two-panel split on #e5e8ef. LEFT PANEL (ordinary baseline): a 40s Japanese woman stands in a bedroom on a busy morning wearing an ordinary separate top and bottom, holding one blouse in each hand and looking down at a skirt laid on the bed with a worried, indecisive expression, unsure which top and bottom combination to choose. RIGHT PANEL (solution): the same woman wears the white V-neck high-waist wide-leg jumpsuit alone, calm and settled, showing the single one-piece styling in its own separate photographic panel within the same still image.",
+          "action": "Left panel frozen still: the woman holds two separate tops, hesitating with a troubled frown over matching them with a skirt. Right panel frozen still: the woman stands composed in the white jumpsuit worn alone, both poses calm and settled.",
+          "camera": "85mm medium shot, eye-level, symmetrical left/right two-panel composition; left panel frames the separate top/bottom options, right panel frames the worn jumpsuit in its own panel within the same still image.",
+          "lighting": "Identical soft indoor natural light on both panels, 5000K, even and not dark.",
+          "layout": "Left/right two-panel split on #e5e8ef; left panel labeled with the separate-coordination confusion, right panel labeled with the one-piece styling; headline and copyLabels at the bottom.",
+          "evidenceTreatment": "Show the ordinary morning difficulty of coordinating separate tops and bottoms in the left panel, and the worn jumpsuit in its own separate panel in the right panel, without claiming measured time savings or combining two styling states in one panel.",
+          "storyboard": {
+            "pageType": "painSolution",
+            "conversionGoal": "朝の時短を伝える。",
+            "customerQuestion": "朝の支度が楽になる？",
+            "visibleProof": "左右の表情と動作の違い。",
+            "emotion": "左は焦り、右は余裕。",
+            "readingOrder": "左→右→コピー"
+          },
+          "hasHuman": true
+        }
+      ]
+    },
+    "_jp25ProductProfile": {
+      "category": "Women's one-piece jumpsuit",
+      "identity": "Fictional white V-neck jumpsuit with broad trouser legs and a raised waist seam.",
+      "family": "apparel",
+      "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。",
+      "referenceMode": "textDesign",
+      "features": [
+        {
+          "part": "Category",
+          "description": "One-piece jumpsuit with joined bodice and trousers, not a separate top and bottom.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Colors",
+          "description": "Five specified colorways: white, black, army green, dark brown, light blue.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Neckline",
+          "description": "V-neckline on the bodice.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Waist",
+          "description": "High waist visibly cinched at the natural waist, creating an elegant fitted-waist look.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Trouser leg",
+          "description": "Wide trouser legs with drape toward the hem; long vertical lines from the high waist.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Sleeves",
+          "description": "French sleeve with diagonally cut sleeve opening covering the upper-arm edge; retained in every target-product view.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Waistband",
+          "description": "Wide 10cm elastic used across the entire waistband; identical construction across all target-product views.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Integrated lining",
+          "description": "Integrated lining attached to the lower body of the jumpsuit, without changing the trouser leg shape.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        },
+        {
+          "part": "Bodice-trouser join",
+          "description": "One-piece jumpsuit construction joining bodice and wide-leg trousers at the high waist.",
+          "basis": "brief",
+          "sourceQuote": "测试用虚构商品：日本市场的白色V领连体裤，高腰、阔腿、フレンチスリーブ。"
+        }
+      ],
+      "unknowns": [
+        "Exact fabric composition and material name.",
+        "Exact bodice fit and whether it is fitted or relaxed at bust.",
+        "Back neckline shape and back closure type.",
+        "Exact French sleeve length and angle beyond diagonal cut coverage.",
+        "Whether the jumpsuit has pockets or not.",
+        "Exact waistband finish, color, and whether it is covered or exposed.",
+        "Exact trouser hem width and length.",
+        "Source conflict: source text mentions a skirt/petticoat part, but the written target is a jumpsuit with trousers; this conflict is unresolved and not proof of an actual skirt or tested lining."
+      ],
+      "designChoices": [
+        {
+          "part": "Waistband surface",
+          "appearance": "Same self-fabric color as the jumpsuit body, clean flat surface with no visible logo or hardware."
+        },
+        {
+          "part": "Sleeve cut and coverage",
+          "appearance": "Short French sleeve with a diagonal opening; the sleeve edge falls over the upper arm, consistent on all views."
+        },
+        {
+          "part": "Trouser shape",
+          "appearance": "Wide straight leg with soft drape from the high waist to the hem; no pleats or cuffs."
+        },
+        {
+          "part": "V-neckline depth",
+          "appearance": "Moderate V depth, fully covering the chest, with no visible closure at the front neckline."
+        },
+        {
+          "part": "Bodice-trouser transition",
+          "appearance": "High waist seam visible as a clean horizontal line under the wide elastic waistband on all views; no peplum or gathered overlay."
+        },
+        {
+          "part": "Integrated lining visibility",
+          "appearance": "Inner lining appears only inside the trouser legs; the outer trouser leg surface remains smooth and cleanly finished."
+        }
+      ],
+      "sellingPointIntents": [
+        {
+          "sourcePointIndex": 1,
+          "sourceQuote": "高い位置に切り替えがあり、裾の広いパンツが真下に落ちる。",
+          "customerProblem": "Post-pregnancy or age-related concerns about stomach sagging and body balance.",
+          "mechanism": "High waist cinches the waist; wide drapey trouser silhouette flows vertically and covers the stomach and hip area.",
+          "observableOutcome": "A slit vertical-looking silhouette that appears sleeker than an ordinary one-piece jumpsuit.",
+          "baseline": "Ordinary one-piece jumpsuit with a volume feeling."
+        },
+        {
+          "sourcePointIndex": 2,
+          "sourceQuote": "腰まわりには10cm幅のゴムを使用する。",
+          "customerProblem": "Dislike of tightness, and concern about waist pressure during desk work or after meals.",
+          "mechanism": "A wide 10cm elastic band across the entire waist provides hold and stretch.",
+          "observableOutcome": "The waistband stretches and fits gently when sitting or after meals; no waist digging during long office work.",
+          "baseline": "Waistbands that feel tight and dig in during desk work or after meals."
+        },
+        {
+          "sourcePointIndex": 3,
+          "sourceQuote": "斜めのフレンチスリーブが肩先に重なる。",
+          "customerProblem": "Concern about upper-arm sagging or thickness, making sleeveless styles difficult to wear.",
+          "mechanism": "Diagonally cut French sleeve covers the thickest part of the upper arm.",
+          "observableOutcome": "Upper arm appears covered naturally; the sleeve looks neat and elegant rather than sloppy.",
+          "baseline": "Sleeveless tops that expose the upper arm."
+        },
+        {
+          "sourcePointIndex": 4,
+          "sourceQuote": "下半身の部分に裏地を重ねる。",
+          "customerProblem": "Worry that innerwear shows through light-colored clothing, and the hassle of coordinating inner layers.",
+          "mechanism": "Integrated opacity-prevention lining attached to the lower part of the garment.",
+          "observableOutcome": "Undergarment and bottom lines are not visible through light-colored fabric; no separate camisole or slip needed.",
+          "baseline": "Light-colored clothes that require separate camisoles or slips to prevent see-through."
+        },
+        {
+          "sourcePointIndex": 5,
+          "sourceQuote": "羽織りの有無によって、同じ一着を別の場面に合わせられる。",
+          "customerProblem": "Morning time shortage and difficulty balancing work and private life.",
+          "mechanism": "One jumpsuit can be layered with a jacket for a business look or worn alone for a casual holiday look.",
+          "observableOutcome": "With a jacket, the jumpsuit looks business-appropriate; without a jacket, it looks casual and holiday-ready.",
+          "baseline": "Separate tops and bottoms that require time to coordinate."
+        }
+      ]
+    }
+  }
+}

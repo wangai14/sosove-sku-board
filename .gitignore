@@ -5,6 +5,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .run/
+/.scratch/
+/output/
+/.venv-jp25/
 tmp_*
 cod-chat-studio/test-*.png
 
@@ -15,6 +18,8 @@ cod-chat-studio/test-*.png
 data/
 *.log
 *.sqlite
+*.sqlite3
+*.sqlite3-*
 *.db
 *.key
 *secret*

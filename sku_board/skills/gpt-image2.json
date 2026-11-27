@@ -97,13 +97,13 @@
     },
     {
       "key": "landing",
-      "label": "日本产品落地页 25图",
+      "label": "日本服装落地页 34图",
       "size": "1500x2000",
-      "count": 25,
+      "count": 34,
       "mode": "edit",
       "suiteKey": "jp-landing-page-25",
-      "planVersion": "director-v35-editorial-craft-source-complete",
-      "direction": "Create exactly 25 Japanese ecommerce images at 1500x2000, 10 main images followed by 15 detail images. Local page slots validate product and selling-point coverage; they are not frozen photography recipes. First analyze all assigned product, detail, usage, person and style/layout references for exact product DNA, reference roles and Japanese copy. Then author one coordinated online photography plan for all 25 pages, with a shared product-derived palette, casting profile and photographic grade, before writing the independent seven-layer page briefs. Preserve the complete source point, its stable source ID, documented color and construction, approved Japanese wording and every user-explicit scene, action, casting and exclusion. Within those boundaries let the AI choose camera, pose, environment, lighting, proof presentation and percentage layout. Use the full-suite narrative stage and shared shot manifest in every batch and split retry; a batch is not a new miniature campaign. Keep ordinary pages photograph-led, integrate evidence naturally and reserve comparisons or multi-region diagrams for their assigned purpose. Do not force local module positions, preset camera routes, a fixed number of person pages or decorative cards. Use realistic skin, simple category-correct gestures and physically accurate fabrics; show only reference-supported product views. Keep style references separate from product identity. Use only approved Japanese copy, or translate the exact current source point without changing its meaning. Never pass a generated page bitmap into another page. Maintain suite consistency through the shared online photography plan, textual visual DNA, original product/detail/usage sources and an optional original person identity reference; every page must keep its own scene, action, camera, evidence form and composition. Preserve all existing product, source and language checks. Add no undocumented product detail, measurement, claim, institution, logo, price or border."
+      "planVersion": "director-v52-suite-direction",
+      "direction": "Use the requested suiteCount, never silently expand a saved task. New apparel tasks default to 34 images at 1500x2000: 20 carousel frames followed by 14 detail frames in the versioned apparel-34-slots-v1 order supplied by the host. The numbered slot purpose is binding: hero, information, pain, benefit, comparison, structure, styling, fabric, product-only white, detail hero, factual trust, color lineup, pain introduction, solution, deep proof, details, fabric, seasonal styling and lifestyle. Copy-labelled slots are distinct frames, not duplicated content. Each slot has its own crop, action, evidence and copy density. White slots 18-20 have no person or lettering; material and construction images emphasize observed product details; single-scene lifestyle slots need no icon grid. Do not force every image to carry three copy layers, a numeric claim or a before/after. Explicit legacy counts keep their own assigned host plan. Analyze the actual supplied product and assigned reference roles; never import another garment's design, selling point, colors or text. Product originals establish the product in productCopy; written requirements establish it in textDesign, with person/style references contributing only their assigned role. Keep shared product, selected person and palette consistent. Preserve explicit user crop, scene, action and Japanese copy. Every page must be self-contained and differ in evidence and composition. Use only verified facts, documented colors, source-supported angles and natural anatomy. Trust evidence, performance numbers and promotions require supplied sources. Do not invent hidden structure, certifications, reviews, measurements, prices or claims. Never use generated page bitmaps as another page's product reference. Return actual final prompts suitable for generation, not copied planning headings."
     },
     {
       "key": "amazonAplus",
@@ -112,7 +112,7 @@
       "count": 9,
       "mode": "edit",
       "suiteKey": "amazon-jp-aplus-9",
-      "planVersion": "amazon-aplus-v8-quality-optimization",
+      "planVersion": "amazon-aplus-v9-module-workbench",
       "promptSkill": "linkfox-aigc-imagegen-cloth",
       "promptSkillLabel": "Linkfox 服饰 A+ Skill",
       "promptSkillType": "STANDARD_APLUS",

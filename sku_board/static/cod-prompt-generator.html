@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>COD Prompt Atelier · 电商生图提示词</title>
     <link rel="icon" href="/static/assets/sosove-logo.jpeg" />
-    <link rel="stylesheet" href="/static/cod-prompt-generator.css?v=20260930-uiux-v13" />
+    <link rel="stylesheet" href="/static/cod-prompt-generator.css?v=20261020-sales-v14" />
   </head>
   <body>
     <a class="skip-link" href="#prompt-workspace">跳到产品工作区</a>
@@ -32,12 +32,13 @@
       <section class="atelier-hero">
         <div>
           <p class="eyebrow">A NEW PRODUCT. A NEW CREATIVE SUITE.</p>
-          <h1>换一个产品，<br /><em>生成一整套新 Prompt。</em></h1>
-          <p class="hero-copy">产品和噱头交给 AI，重新策划总控、逐页画面与本土化文案。完整提示词一键复制，直接导入你熟悉的生图工具；也可以在这里继续生成图片。</p>
+          <h1>先定销售方向，<br /><em>再生成整套图片 Prompt。</em></h1>
+          <p class="hero-copy">从商品资料出发，先选定主标题与核心卖点，再让 AI 编排每一张主图和详情。销售方向由你确认，画面创意交给模型。</p>
           <ol class="workflow-steps" aria-label="使用流程">
             <li><span>01</span> 输入产品与噱头</li>
-            <li><span>02</span> AI 生成整套提示词</li>
-            <li><span>03</span> 复制导出 / 继续生图</li>
+            <li><span>02</span> 确认销售策划</li>
+            <li><span>03</span> 生成逐页 Prompt</li>
+            <li><span>04</span> 导出 / 试图</li>
           </ol>
         </div>
         <div class="hero-orbit" aria-hidden="true">
@@ -147,6 +148,15 @@
             <textarea id="selling-points" rows="9" placeholder="写下这个商品的核心噱头和实际卖点，一行一条：&#10;最吸引人的使用体验&#10;区别于同类的设计或功能&#10;适合的人群与使用场景&#10;已有的规格、测试或材料依据"></textarea>
           </label>
 
+          <div class="brief-section-title"><span>销售方向</span><small>选填，越具体越有针对性</small></div>
+          <div class="field-row">
+            <label class="field"><span>目标年龄</span><input id="sales-age" type="text" maxlength="80" placeholder="例如：35–55 岁" /></label>
+            <label class="field"><span>核心人群</span><input id="sales-audience" type="text" maxlength="500" placeholder="例如：家庭用户、职场人士" /></label>
+          </div>
+          <label class="field"><span>主要使用场景</span><textarea id="sales-scenes" rows="2" maxlength="1000" placeholder="例如：客厅观影、会议演示、出差连接显示器"></textarea></label>
+          <label class="field"><span>整套内容的核心主张</span><textarea id="sales-core" rows="2" maxlength="600" placeholder="例如：围绕高清直连和操作便利展开；每个卖点要有不同的场景和证明"></textarea></label>
+          <details class="sales-evidence-disclosure"><summary>补充参数、证书与事实依据</summary><label class="field"><span>依据与适用条件</span><textarea id="sales-evidence" rows="4" maxlength="3000" placeholder="粘贴规格、兼容型号、测试条件或证书编号。没有依据的说法会列为待核实，不作为已验证事实。"></textarea></label></details>
+
           <div class="section-label">
             <span>COD 转化组件</span>
             <small>有真实数据再填写</small>
@@ -174,10 +184,10 @@
           </label>
 
           <button class="generate-btn" id="generate-btn" type="button">
-            <span>AI 重新生成整套 Prompt</span>
+            <span>第一步 · AI 生成销售策划</span>
             <b>⌁</b>
           </button>
-          <p class="form-note">使用下方显示的已配置模型，针对当前商品重新策划整套内容。没有参考图也能先写 Prompt；生成图片时再补充当前商品参考图。</p>
+          <p class="form-note">先确认标题和主卖点，再生成整套图片提示词。没有参考图也能策划；实际生图前需补充当前商品图。</p>
         </aside>
 
         <section class="output-panel">
@@ -201,6 +211,7 @@
               <strong id="director-model-value">读取已配置模型…</strong>
               <small id="director-model-source">显示实际用于本次提示词策划的模型</small>
             </div>
+            <details class="director-config-disclosure"><summary>模型连接设置 <span>读取模型、测试连接与自定义节点</span></summary>
             <section class="cod-director-settings" id="cod-director-settings" aria-labelledby="cod-director-settings-title">
               <div class="cod-director-settings-head">
                 <div>
@@ -248,13 +259,14 @@
               <small id="cod-director-settings-message">使用视频提示词面板同款的模型选项和 OpenAI 兼容配置格式；这里的模型负责分析商品和生成生图 Prompt，实际图片仍使用下方生图模型。</small>
               <small class="cod-director-current-model">当前优化模型：<b id="cod-director-current-model">—</b></small>
             </section>
+            </details>
             <small id="director-config-status">AI 提示词模型：读取中…</small>
             <div class="prompt-progress-copy">
               <strong id="prompt-progress-label" role="status" aria-live="polite">等待生成 · 总控与大纲 → 分批编写逐页 Prompt</strong>
               <p>每批完成即保存。AI 失败会显示原因，可继续补齐未完成页，不会自动改用模板。</p>
             </div>
             <div class="generation-actions prompt-actions">
-              <button class="render-btn render-btn-analysis" id="analyze-ai-btn" type="button">AI 重新生成整套 <span>当前商品</span></button>
+              <button class="render-btn render-btn-analysis" id="analyze-ai-btn" type="button">AI 生成销售策划 <span>当前商品</span></button>
               <button class="render-btn render-btn-retry" id="resume-prompts-btn" type="button" hidden>继续生成未完成页</button>
               <button class="render-btn render-btn-cancel" id="cancel-generation-btn" type="button" hidden>停止提示词任务</button>
             </div>
@@ -268,7 +280,8 @@
           </div>
 
           <div class="output-tabs" role="tablist" aria-label="整套创意内容">
-            <button class="output-tab active" data-tab="master" type="button" role="tab" aria-controls="tab-master" aria-selected="true">总控 Prompt</button>
+            <button class="output-tab active" data-tab="sales" type="button" role="tab" aria-controls="tab-sales" aria-selected="true">销售策划</button>
+            <button class="output-tab" data-tab="master" type="button" role="tab" aria-controls="tab-master" aria-selected="false">总控 Prompt</button>
             <button class="output-tab" id="pages-tab-label" data-tab="pages" type="button" role="tab" aria-controls="tab-pages" aria-selected="false">逐页 Prompt</button>
             <button class="output-tab" data-tab="analysis" type="button" role="tab" aria-controls="tab-analysis" aria-selected="false">AI 策划依据</button>
             <button class="output-tab" id="copy-tab-label" data-tab="copy" type="button" role="tab" aria-controls="tab-copy" aria-selected="false">本土化钩子</button>
@@ -276,7 +289,18 @@
             <button class="output-tab" data-tab="results" type="button" role="tab" aria-controls="tab-results" aria-selected="false">生图与结果 <span class="result-tab-count" id="result-tab-count">0</span></button>
           </div>
 
-          <div class="tab-content active" id="tab-master" role="tabpanel" aria-label="总控 Prompt">
+          <div class="tab-content active" id="tab-sales" role="tabpanel" aria-label="销售策划与文案选择">
+            <section class="sales-strategy" aria-labelledby="sales-title">
+              <div class="sales-heading"><div><p class="eyebrow">STRATEGY BEFORE IMAGERY</p><h3 id="sales-title">先决定，这套图靠什么卖</h3></div><span class="sales-stage" id="sales-stage">待策划</span></div>
+              <p class="sales-help">选一个主标题、1–5 个主卖点；其他候选按需选用。中文便于审核，当地语言用于后续图片文案，均可直接修改。</p>
+              <div id="sales-message" class="sales-message" role="status" aria-live="polite"></div>
+              <div id="sales-summary"></div>
+              <div id="sales-candidates"></div>
+              <div class="sales-confirm-bar"><p id="sales-selection-count">等待销售策划</p><div><button class="outline-btn" id="sales-replan-btn" type="button">重新策划</button><button class="outline-btn" id="sales-confirm-btn" type="button" disabled>仅确认销售方向</button><button class="render-btn render-btn-primary" id="sales-generate-btn" type="button" disabled>确认并生成图片 Prompt</button></div></div>
+            </section>
+          </div>
+
+          <div class="tab-content" id="tab-master" role="tabpanel" aria-label="总控 Prompt">
             <div class="prompt-toolbar"><span id="master-output-mode">尚未生成 · 点击 AI 重新生成整套，获得当前商品的专属总控</span><button class="small-copy-btn" data-copy-target="master-output" type="button">复制</button></div>
             <pre class="prompt-output" id="master-output" tabindex="0" aria-label="AI 生成的总控提示词"></pre>
           </div>
@@ -408,11 +432,11 @@
       </section>
 
       <footer class="atelier-footer">
-        <span>COD Prompt Atelier / v3.0</span>
+        <span>COD Prompt Atelier / v3.1</span>
         <span>商品专属 · 本土化钩子 · 静态落地页</span>
-        <span>Prompt 与成图分步操作 · 每个商品独立存档</span>
+        <span>先确认销售方向 · 每个商品独立存档</span>
       </footer>
     </main>
-    <script src="/static/cod-prompt-generator.js?v=20260930-direct-v12"></script>
+    <script src="/static/cod-prompt-generator.js?v=20261020-sales-v14"></script>
   </body>
 </html>

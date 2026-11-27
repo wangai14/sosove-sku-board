@@ -3,7 +3,7 @@ const root=path.resolve(__dirname,'..'),source=fs.readFileSync(path.join(root,'s
 function fn(name){const start=source.search(new RegExp(`^(?:async )?function ${name}\\(`,'m'));assert.ok(start>=0,name);const next=source.slice(start+1).search(/^(?:async )?function \w+\(/m);return source.slice(start,next<0?undefined:start+1+next);}
 const ctx=vm.createContext({assert,console,FormData,setTimeout,clearTimeout});
 vm.runInContext(fs.readFileSync(path.join(root,'static/jp25-workbench.js'),'utf8')+`
-const config={key:'jp-landing-page-25',count:25,unit:'张',planVersion:'director-v35-editorial-craft-source-complete',planTitle:'日本25图'};
+const config={key:'jp-landing-page-25',count:25,unit:'张',planVersion:'director-v41-product-semantic-review',planTitle:'日本25图'};
 const AI_IMAGE_COMPANY_EFFECT_SUITE_KEYS=new Set(),AI_IMAGE_DIRECTOR_STAGES=[{label:'分析'},{label:'方案'},{label:'Prompt'},{label:'完成'}];
 const window={setInterval:()=>1,clearInterval:()=>{},setTimeout:fn=>fn(),clearTimeout:()=>{}};
 const state={auth:{user:{}},aiImages:{}},aiImageGenerationAbortController=null;

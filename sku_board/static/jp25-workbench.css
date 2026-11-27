@@ -20,6 +20,10 @@
 .jp25-fields textarea:focus { outline: 2px solid #7e9e83; outline-offset: 1px; }
 .jp25-fields textarea::placeholder { color: #8c968f; font-weight: 400; }
 .jp25-plan-list { display: grid; gap: 5px; margin-top: 12px; max-height: 640px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 5px; }
+.jp25-slot-outline { margin: 14px 0; border: 1px solid var(--jp25-border); border-radius: 8px; padding: 12px; }
+.jp25-slot-outline ol { display: grid; grid-template-columns: repeat(auto-fit,minmax(235px,1fr)); gap: 5px 16px; max-height: 520px; overflow: auto; padding: 0; list-style: none; }
+.jp25-slot-outline li { display: flex; gap: 10px; padding: 7px; background: #f6f8f5; border-radius: 5px; font-size: 12px; }
+.jp25-slot-outline li span { flex: 1; } .jp25-slot-outline li b, .jp25-slot-outline li small { color: #667e70; }
 .jp25-page { border: 1px solid #e3e6df; border-radius: 8px; padding: 11px 13px; background: white; }
 .jp25-page > summary { display: flex; align-items: center; gap: 12px; list-style: none; }
 .jp25-page > summary::after { content: "+"; color: #93a193; }
@@ -31,6 +35,17 @@
 .jp25-page em { font-style: normal; font-size: 10px; color: #738775; white-space: nowrap; }
 .jp25-checkbox { font-size: 12px; color: #5b6d5d; display: flex; gap: 6px; align-items: center; }
 .jp25-checkbox input { width: auto; }
+.jp25-prompt-preview { margin: 12px 0; }
+.jp25-storyboard { margin-top: 14px; padding: 14px; background: #f4f6f1; border-left: 3px solid #789681; border-radius: 5px; }
+.jp25-storyboard-heading { display: flex; gap: 12px; justify-content: space-between; align-items: center; font-size: 12px; }
+.jp25-storyboard-heading span { color: #67836e; font-size: 11px; }
+.jp25-storyboard dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 13px 0 0; }
+.jp25-storyboard dt { font-size: 10px; color: #738775; margin-bottom: 4px; }
+.jp25-storyboard dd { margin: 0; color: #304f3d; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .jp25-storyboard dl { grid-template-columns: 1fr; } }
+.jp25-reference-mode { display: grid; gap: 7px; margin: 12px 0; font-size: 12px; }
+.jp25-reference-mode select { width: 100%; padding: 10px; border: 1px solid #d8dfd5; border-radius: 7px; background: white; }
+.jp25-prompt-preview textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12px; line-height: 1.6; }
 .jp25-save { margin-top: 16px; }
 .jp25-save small { font-size: 11px; color: #7b877a; }
 .jp25-empty { margin-top: 12px; padding: 20px; background: #f0f2eb; border-radius: 8px; font-size: 12px; color: #72836e; line-height: 1.8; }
@@ -40,3 +55,40 @@
 .jp25-report-rows p { margin: 5px 0; overflow-wrap: anywhere; }
 .jp25-report-rows small { color: #738170; }
 @media (max-width: 850px) { .jp25-workbench { padding: 16px; } .jp25-facts, .jp25-fields { grid-template-columns: 1fr; } .jp25-page em { white-space: normal; max-width: 90px; } .jp25-workbench header { flex-wrap: wrap; } }
+.jp25-print-copy { margin: 12px 0; padding: 10px 12px; background: #f5f9f7; border: 1px solid #d3e1d8; border-radius: 8px; }
+.jp25-print-copy p { margin: 6px 0; color: #253e31; }
+.jp25-print-copy small { color: #68736b; }
+.aplus-workbench .aplus-sources{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+.aplus-workbench .aplus-sources figure{margin:0;width:108px}
+.aplus-workbench .aplus-sources img{width:108px;height:88px;object-fit:contain;border:1px solid #dedbd2;border-radius:8px;background:#fff}
+.aplus-workbench .aplus-sources figcaption{font-size:11px;color:#536760;margin-top:4px}
+.aplus-workbench pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:360px;overflow:auto}
+.aplus-workbench select{padding:9px;border:1px solid #d6dfd8;border-radius:8px;background:#fff;max-width:100%}
+.jp25-promotion { margin-top: 14px; padding: 12px; border: 1px dashed #d6c6a6; border-radius: 8px; background: #fffaf0; }
+.jp25-promotion > span { margin-left: 10px; color: #8b7250; font-size: 11px; }
+.jp25-contract-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.jp25-contract-grid label { display: block; font-size: 11px; color: #526b5c; font-weight: 600; }
+.jp25-contract-grid textarea, .jp25-contract-grid select { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; min-height: 48px; border: 1px solid #d8dfd6; border-radius: 7px; padding: 8px; background: #fff; color: #253a2e; font: inherit; font-size: 11px; line-height: 1.55; }
+.jp25-contract-grid select { min-height: 36px; }
+.jp25-carousel-contract { margin: 12px 0 2px; padding: 10px 12px; border: 1px solid #dce5dc; border-radius: 8px; background: #f8fbf8; }
+.jp25-carousel-audit { margin-top: 16px; padding: 14px; border: 1px solid #d9e3d8; border-radius: 10px; background: #f5f8f3; }
+.jp25-carousel-audit > div:first-child { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.jp25-carousel-audit small { color: #7a887b; font-size: 11px; }
+.jp25-audit-grid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+.jp25-audit-grid span { padding: 6px 9px; border-radius: 16px; font-size: 11px; background: #fff1e8; color: #8b5a42; }
+.jp25-audit-grid span.pass { background: #e7f3e8; color: #356448; }
+.jp25-audit-grid b { margin-right: 4px; }
+@media (max-width: 850px) { .jp25-contract-grid { grid-template-columns: 1fr; } .jp25-promotion > span { display:block; margin:6px 0 0; } }
+.jp25-strategy { margin: 16px 0; padding-top: 12px; border-top: 1px solid #d9e3d8; }
+.jp25-knowledge { margin: 12px 0 18px; padding: 14px; border: 1px solid #cdded4; border-left: 3px solid #397361; border-radius: 8px; background: #f5f9f5; }
+.jp25-knowledge summary { color: #275f50; font-weight: 600; cursor: pointer; }
+.jp25-knowledge-sources { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 0; list-style: none; }
+.jp25-knowledge-sources li { display: grid; gap: 4px; padding: 10px; background: #fffdf8; border: 1px solid #dfe7df; border-radius: 6px; overflow-wrap: anywhere; }
+.jp25-knowledge-sources span,.jp25-knowledge small { color: #63796e; font-size: 11px; }
+.jp25-knowledge code { white-space: normal; overflow-wrap: anywhere; font-size: 11px; }
+.jp25-knowledge-evaluation { display: grid; gap: 6px; margin-top: 12px; font-size: 12px; }
+.jp25-knowledge textarea { width: 100%; box-sizing: border-box; }
+@media (max-width:850px) { .jp25-knowledge-sources { grid-template-columns: 1fr; } }
+.jp25-strategy .jp25-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.jp25-strategy .jp25-facts p { max-height: none; }
+@media (max-width: 850px) { .jp25-strategy .jp25-facts { grid-template-columns: 1fr; } }

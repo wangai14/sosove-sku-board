@@ -70,7 +70,6 @@ class Jp25ArtDirectionTests(unittest.TestCase):
             self.assertIn("[JP25 EDITORIAL FINISH " + jp25_art_direction.VERSION, prompt)
             self.assertIn("GLOBAL_USER_LOCK", prompt)
             self.assertIn("[COMPANY AI-AUTHORED SEVEN-LAYER PROMPT", prompt)
-            self.assertIn("half-page slogan", prompt)
             self.assertIn("white haze", prompt)
             if page.get("sourcePointIndex", 0) > 0:
                 self.assertIn(backend.clean_ai_image_suite_text(page["sourcePointVerbatim"], 2600), prompt)

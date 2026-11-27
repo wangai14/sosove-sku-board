@@ -3,11 +3,15 @@
   const API = "/api/sku-board/cod-atelier";
   const STORAGE_KEY = "cod-prompt-atelier-v2";
   const PAGE_DRAFTS_KEY = "cod-prompt-atelier-page-drafts-v1";
+  const SALES_DRAFTS_KEY = "cod-prompt-atelier-sales-drafts-v1";
   const LEGACY_STORAGE_KEY = "cod-prompt-atelier-v1";
   const EXPORT_MODE_VERSION = "single-page-v1";
-  const DEFAULT_FORM = Object.freeze({ product: "", market: "JP", intensity: "cod", main: 15, detail: 22, size: "750x1000", model: "gpt-image-2", quality: "high", generationProfile: "standard", reference: "", points: [], discount: "", salePrice: "", codText: "", deadline: "", allowPromo: true, allowMedical: true, style: "", avoid: "" });
+  const DEFAULT_FORM = Object.freeze({ product: "", market: "JP", intensity: "cod", main: 15, detail: 22, size: "750x1000", model: "gpt-image-2", quality: "high", generationProfile: "standard", reference: "", points: [], discount: "", salePrice: "", codText: "", deadline: "", allowPromo: true, allowMedical: true, style: "", avoid: "", audience: "", ageRange: "", useScenes: "", coreMessage: "", evidenceNotes: "" });
   const MARKET = { JP: { label: "日本", language: "日文" }, KR: { label: "韩国", language: "韩文" }, US: { label: "美国", language: "英文" }, DE: { label: "德国", language: "德文" } };
   const STATUS = { draft: "等待生成", planning: "AI 正在分析与规划", generating: "AI 正在分批生成", reviewing: "AI 正在检查提示词", complete: "整套已完成", partial: "部分完成，可继续补齐", error: "AI 生成失败", cancelled: "已停止，已完成页保留" };
+  Object.assign(STATUS, { sales_planning: "AI 正在策划销售方向", sales_ready: "销售策划待确认", sales_confirmed: "销售方向已确认" });
+  const SALES_GROUPS = { headlines: "主标题 · 选一个", points: "主卖点 · 选1至5个", salesLines: "销售语", offers: "销售组合建议", trust: "信任依据", bundles: "搭售建议" };
+  function salesKey(project) { return project?.id ? `${project.id}:${project.revision}` : ""; }
   const QUEUE_STATUS = { queued: "后台排队中", running: "后台生成中", paused: "已暂停", partial: "部分完成", complete: "本轮已完成", error: "队列失败", needs_attention: "任务结果待核实" };
   const ROLE_LABELS = { product: "主 SKU / 产品", detail: "产品细节", person: "人物参考", usage: "使用场景", layout: "版式参考" };
   const RENDER_KEYS = ["model", "quality", "generationProfile"];
@@ -30,7 +34,7 @@
   }
   function contentSignature(form) { const normalized = normalizeForm(form); return JSON.stringify(Object.keys(DEFAULT_FORM).filter((key) => !RENDER_KEYS.includes(key)).map((key) => [key, normalized[key]])); }
   function totalCount(form) { return Number(form.main) + Number(form.detail); }
-  function isRunning(project) { return ["planning", "generating", "reviewing"].includes(project?.status); }
+  function isRunning(project) { return ["planning", "generating", "reviewing", "sales_planning"].includes(project?.status); }
   function queueRunning(queue) { return ["queued", "running"].includes(queue?.status); }
   function draftKey(project, page) { return project?.id ? `${project.id}:${Number(project.revision)}:${Number(page)}` : ""; }
   function currentDrafts(state) { return Object.values(state.pageDrafts || {}).filter((draft) => draft.projectId === state.project?.id && Number(draft.revision) === Number(state.project?.revision)); }
@@ -88,6 +92,30 @@
       if (state.pageEditorKey === key && (state.pageEditorDirty || state.pageEditorValue === (page?.modelPrompt || ""))) return;
       state.pageEditorKey = key; state.pageEditorValue = draft?.value ?? page?.modelPrompt ?? "";
       state.pageEditorDirty = Boolean(draft); state.pageEditorSource = draft ? "restored" : "saved";
+    }
+    state.salesDrafts = Object.create(null);
+    try { Object.assign(state.salesDrafts, JSON.parse(draftStorage?.getItem(SALES_DRAFTS_KEY) || "{}")); } catch (_) { /* Server plans remain available. */ }
+    function salesDraft() {
+      const key = salesKey(state.project), plan = state.project?.salesPlan;
+      if (!key || !plan?.candidates) return [];
+      if (!Array.isArray(state.salesDrafts[key])) {
+        const selected = new Map((plan.selection || []).map((item) => [item.id, item]));
+        let points = 0;
+        state.salesDrafts[key] = Object.entries(plan.candidates).flatMap(([group, items]) => items.map((item, index) => ({ ...item, ...selected.get(item.id), group,
+          selected: plan.status === "confirmed" ? selected.has(item.id) : group === "headlines" && index === 0 || group === "points" && !item.needsConfirmation && points++ < 5,
+          evidence: selected.get(item.id)?.evidence || "" })));
+      }
+      return state.salesDrafts[key];
+    }
+    function setSalesCandidate(id, changes) {
+      if (state.busy || isRunning(state.project) || state.dirty || state.historical || state.project?.salesPlan?.status !== "ready") return;
+      const draft = salesDraft(), item = draft.find((candidate) => candidate.id === id);
+      if (!item) return;
+      if (item.group === "headlines" && changes.selected) draft.filter((candidate) => candidate.group === "headlines").forEach((candidate) => { candidate.selected = false; });
+      Object.assign(item, changes);
+      try { draftStorage?.setItem(SALES_DRAFTS_KEY, JSON.stringify(state.salesDrafts)); state.salesDraftError = ""; }
+      catch (_) { state.salesDraftError = "销售策划草稿暂存在当前页，请确认保存后再关闭。"; }
+      emit();
     }
     const emit = () => { syncEditor(); changed(state); };
     const scope = () => ({ token: state.token, id: state.project?.id || "", revision: Number(state.project?.revision || 0) });
@@ -153,6 +181,7 @@
           if (isRunning(state.project)) schedulePoll(context);
           else if (wasReviewing) notify(state.project.qualityReport?.status === "error" ? "AI 质检未完整完成，请查看报告中的错误与已完成建议。" : "提示词质检完成，请查看具体页码与建议。");
           else if (state.project.status === "complete") notify("当前商品整套 AI Prompt 已完成。");
+          else if (state.project.status === "sales_ready") notify("销售策划已完成，请编辑并选择标题和主卖点。");
           else if (state.project.error) notify(errorText(state.project.error));
         } catch (error) { handleError(error, context); }
       }, 1400);
@@ -166,7 +195,7 @@
       if (productChanged) {
         if (previousProduct) {
           if (JSON.stringify(next.points) === JSON.stringify(splitPoints(previousProduct.points))) next.points = [];
-          ["discount", "salePrice", "codText", "deadline", "avoid"].forEach((key) => { if (next[key] === String(previousProduct[key] || "")) next[key] = ""; });
+          ["discount", "salePrice", "codText", "deadline", "avoid", "audience", "ageRange", "useScenes", "coreMessage", "evidenceNotes"].forEach((key) => { if (next[key] === String(previousProduct[key] || "")) next[key] = ""; });
         }
         state.project = null; state.historical = false; state.localReferences = []; state.referenceRoles = []; state.referencesMode = "replace"; next.reference = "";
         state.notice = "已切换新商品。旧项目仍在商品库；请更新卖点、促销并重新上传当前商品参考图。";
@@ -266,6 +295,41 @@
         state.notice = mode === "resume" ? "只补未完成 Prompt，已完成页保留。" : mode === "repair" ? "正在新版本中只修复质检标记的页面与钩子，其他内容保持不变。" : mode === "page" ? "正在重写选中页，旧版本仍可打开。" : "已启动新一套原创 Prompt：先分析规划，再分批完成逐页内容。";
         emit(); schedulePoll(context); void refreshQueues(context);
       } catch (error) { if (context) handleError(error, context); else notify(error.message); }
+    }
+    async function planSales() {
+      let context;
+      try {
+        requireCurrentVersion();
+        if (isRunning(state.project) && !state.dirty) throw new Error("请等待或停止当前任务。");
+        if (currentDrafts(state).length || state.pageEditorDirty) throw new Error("请先保存或放弃单页草稿，再策划新版本。");
+        context = start("sales");
+        const project = await saveWithin(context);
+        if (!project || !current(context)) return;
+        const payload = await request(`${API}/projects/${encodeURIComponent(context.id)}/plan-sales`, { method: "POST", json: { revision: context.revision } });
+        if (!current(context)) return;
+        accept(payload.project, context); state.busy = ""; state.notice = "先策划销售方向，完成后选择文案，再生成图片提示词。";
+        emit(); schedulePoll(context);
+      } catch (error) { if (context) handleError(error, context); else notify(error.message); }
+    }
+    async function confirmSales(generateAfter = false) {
+      let context;
+      try {
+        requireCurrentVersion();
+        if (!snapshotFresh(state) || state.project?.salesPlan?.status !== "ready" || isRunning(state.project)) throw new Error("当前策划已过期或尚未完成，请先重新策划。");
+        const selection = salesDraft().filter((item) => item.selected).map(({ id, zh, local, evidence }) => ({ id, zh, local, evidence }));
+        if (selection.filter((item) => item.id.startsWith("headlines-")).length !== 1 || ![1,2,3,4,5].includes(selection.filter((item) => item.id.startsWith("points-")).length)) throw new Error("请选择一个主标题和1至5个主卖点。");
+        if (salesDraft().some((item) => item.selected && item.needsConfirmation && !item.evidence.trim())) throw new Error("选中的待核实文案需要填写依据。");
+        context = start("sales-confirming");
+        const payload = await request(`${API}/projects/${encodeURIComponent(context.id)}/confirm-sales`, { method: "POST", json: { revision: context.revision, selection } });
+        if (!current(context)) return;
+        accept(payload.project, context); state.busy = ""; state.notice = "已保存销售方向，后续只采用选中的候选文案。"; emit();
+        if (generateAfter) await generate("fresh");
+      } catch (error) { if (context) handleError(error, context); else notify(error.message); }
+    }
+    async function startWorkflow() {
+      if (snapshotFresh(state) && state.project?.salesPlan?.status === "confirmed") return generate("fresh");
+      if (snapshotFresh(state) && state.project?.salesPlan?.status === "ready") { state.notice = "请在销售策划中选定文案，点击确认后生成。"; emit(); return; }
+      return planSales();
     }
     async function stop() {
       const project = state.project;
@@ -409,7 +473,7 @@
         emit(); void refreshQueues(context);
       } catch (error) { if (current(context)) { state.queueBusy = false; state.queueError = error.message; emit(); notify(error.message); } }
     }
-    return { state, updateForm, newProduct, setReferences, setReferenceRole, references, saveProject, listProjects, openProject, generate, stop, savePage, setPageEditor, discardPageDraft, selectPage, setFilter, renderImages, refreshQueues, selectQueue, queueAction, requestRedo, confirmRedo, review, archiveImages, emit, scope, current };
+    return { state, updateForm, newProduct, setReferences, setReferenceRole, references, saveProject, listProjects, openProject, generate, startWorkflow, planSales, confirmSales, salesDraft, setSalesCandidate, stop, savePage, setPageEditor, discardPageDraft, selectPage, setFilter, renderImages, refreshQueues, selectQueue, queueAction, requestRedo, confirmRedo, review, archiveImages, emit, scope, current };
   }
 
   function esc(value) { return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char])); }
@@ -425,7 +489,7 @@
   if (typeof document === "undefined") return;
 
   const $ = (id) => document.getElementById(id);
-  const FIELDS = { product: "product-name", market: "target-market", intensity: "hook-intensity", main: "main-count", detail: "detail-count", size: "canvas-size", reference: "reference-map", points: "selling-points", discount: "discount", salePrice: "sale-price", codText: "cod-text", deadline: "deadline", allowPromo: "allow-promo", allowMedical: "allow-medical", style: "style-notes", avoid: "avoid-notes", model: "render-model", quality: "render-quality", generationProfile: "render-profile" };
+  const FIELDS = { product: "product-name", market: "target-market", intensity: "hook-intensity", main: "main-count", detail: "detail-count", size: "canvas-size", reference: "reference-map", points: "selling-points", discount: "discount", salePrice: "sale-price", codText: "cod-text", deadline: "deadline", allowPromo: "allow-promo", allowMedical: "allow-medical", style: "style-notes", avoid: "avoid-notes", model: "render-model", quality: "render-quality", generationProfile: "render-profile", audience: "sales-audience", ageRange: "sales-age", useScenes: "sales-scenes", coreMessage: "sales-core", evidenceNotes: "sales-evidence" };
   let app, toastTimer;
   let previewUrls = [], previewKey = "", uiReady = false, restoringDraft = true;
   const setText = (id, value) => { if ($(id)) $(id).textContent = value; };
@@ -491,6 +555,8 @@
     if (state.busy === "saving") return "正在保存商品与参考图";
     if (state.busy === "stopping") return "正在停止服务器任务";
     if (state.busy === "reviewing") return "正在提交质量检查";
+    if (state.busy === "sales") return "正在提交销售策划";
+    if (state.busy === "sales-confirming") return "正在保存销售方向";
     if (state.busy) return "正在提交当前任务";
     if (state.error) return "请求失败 · 不会使用模板替代";
     if (!state.project) return state.form.product ? "新商品草稿 · 等待 AI 生成" : "新商品 · 请填写产品与卖点";
@@ -548,7 +614,7 @@
     setText("master-output", project?.masterPrompt || "当前商品还没有生成总控 Prompt。点击“AI 重新生成整套 Prompt”开始。");
     const unavailable = state.historical || state.busy || isRunning(project) && !state.dirty;
     disabled("generate-btn", unavailable); disabled("analyze-ai-btn", unavailable);
-    hidden("resume-prompts-btn", !project || !["partial", "error", "cancelled"].includes(project.status));
+    hidden("resume-prompts-btn", !project || project.salesPlan && project.salesPlan.status !== "confirmed" || !["partial", "error", "cancelled"].includes(project.status));
     disabled("resume-prompts-btn", state.historical || state.dirty || state.busy || currentDrafts(state).length || state.pageEditorDirty);
     hidden("cancel-generation-btn", !state.busy && !isRunning(project));
     disabled("cancel-generation-btn", state.busy === "stopping" || state.busy === "loading"); hidden("local-draft-btn", true);
@@ -652,6 +718,48 @@
     const queuePages = $("image-queue-pages"); if (queuePages) queuePages.innerHTML = (rendering?.pages || []).map((page) => `<span class="queue-page-state" data-status="${esc(page.status)}" title="${esc(errorText(page.error) || page.jobId || page.status)}">${Number(page.page)} · ${esc({ queued: "待提交", waiting: "待提交", pending: "处理中", submitted: "已提交", running: "处理中", complete: "完成", completed: "完成", failed: "失败", error: "失败", skipped: "已复用", cancelled: "已暂停", needs_attention: "待核实" }[page.status] || page.status)}</span>`).join("");
     const countSpan = $("generate-suite-btn")?.querySelector("span"); if (countSpan) countSpan.textContent = `${state.form.main} + ${state.form.detail}`;
   }
+  function renderSales(state) {
+    const plan = state.project?.salesPlan, running = state.project?.status === "sales_planning";
+    const locked = state.historical || state.dirty || Boolean(state.busy) || isRunning(state.project) || plan?.status !== "ready";
+    const draft = app.salesDraft(), selected = draft.filter((item) => item.selected);
+    const headlines = selected.filter((item) => item.group === "headlines").length, points = selected.filter((item) => item.group === "points").length;
+    setText("sales-stage", running ? "策划中" : state.dirty ? "输入已修改" : plan?.status === "confirmed" ? "方向已确认" : plan?.status === "ready" ? "待选择与确认" : "待策划");
+    setText("sales-message", state.salesDraftError || (state.dirty && plan ? "商品资料有修改，当前策划仅供查看；重新策划后再确认。" : running ? "AI 正在整理定位、事实和中外文候选，完成后将在这里停下，等待你确认。" : state.error || errorText(state.project?.error) || (plan?.status === "confirmed" ? "已保存所选文案；后续图片策划沿用这条销售主线。" : "基于你提供的资料策划，未联网核验。标为待核实的候选，选用前请填写具体依据。")));
+    setText("sales-selection-count", draft.length ? `已选 ${headlines} 个主标题 · ${points} 个主卖点 · ${selected.length - headlines - points} 个辅助方向` : "填写商品资料，点击“AI 生成销售策划”开始");
+    const ready = !locked && headlines === 1 && points >= 1 && points <= 5;
+    disabled("sales-confirm-btn", !ready);
+    disabled("sales-generate-btn", plan?.status === "confirmed" ? state.historical || state.dirty || state.busy || isRunning(state.project) || state.pageEditorDirty || currentDrafts(state).length : !ready);
+    setText("sales-generate-btn", plan?.status === "confirmed" ? "按已选方向生成图片 Prompt" : "确认并生成图片 Prompt");
+    setText("sales-confirm-btn", plan?.status === "confirmed" ? "销售方向已确认" : "仅确认销售方向");
+    disabled("sales-replan-btn", state.historical || state.busy || isRunning(state.project) || state.pageEditorDirty || currentDrafts(state).length);
+    const confirmed = !state.dirty && plan?.status === "confirmed";
+    const label = confirmed ? "按已选方向生成图片 Prompt" : plan?.status === "ready" && !state.dirty ? "查看并确认销售策划" : "第一步 · AI 生成销售策划";
+    const mainLabel = $("generate-btn")?.querySelector("span"); if (mainLabel) mainLabel.textContent = label;
+    const topButton = $("analyze-ai-btn"); if (topButton) topButton.firstChild.textContent = label + " ";
+    const summary = $("sales-summary"), board = $("sales-candidates");
+    const key = [salesKey(state.project), plan?.status, locked, running].join(":");
+    if (summary && summary.dataset.key !== key) { summary.dataset.key = key; summary.innerHTML = plan?.positioning ? `<div class="sales-positioning"><span>商品定位 / 销售主线</span><p>${esc(plan.positioning)}</p></div><details class="sales-facts"><summary>事实与待核实项 <span>${plan.facts.length} 项</span></summary>${plan.facts.map((fact) => `<div class="sales-fact"><span class="fact-state ${fact.status === "provided" ? "provided" : "pending"}">${fact.status === "provided" ? "资料陈述" : "待核实"}</span><p>${esc(fact.text)}<small>来源：${esc(fact.source)}</small></p></div>`).join("")}</details>` : ""; }
+    if (!board) return;
+    if (board.dataset.key !== key) {
+      board.dataset.key = key;
+      board.innerHTML = plan?.candidates ? Object.entries(SALES_GROUPS).map(([group, title]) => `<details class="sales-group"${["headlines", "points"].includes(group) ? " open" : ""}><summary>${esc(title)}<span>${plan.candidates[group].length} 个候选</span></summary><div class="sales-card-grid">${plan.candidates[group].map((item, index) => `<article class="sales-candidate" data-candidate="${esc(item.id)}"><label class="sales-candidate-select"><input type="${group === "headlines" ? "radio" : "checkbox"}" name="sales-${group}" data-sales-field="selected" /><span>${group === "points" ? index < 5 ? "主卖点候选" : "补充卖点候选" : "候选"} ${String(index + 1).padStart(2,"0")}</span><b class="fact-state ${item.needsConfirmation ? "pending" : "provided"}">${item.needsConfirmation ? "待核实" : "基于资料"}</b></label><label>中文审核<textarea rows="3" data-sales-field="zh" maxlength="600" aria-label="${esc(item.id)} 中文文案"></textarea></label><label>当地语言<textarea rows="3" data-sales-field="local" maxlength="600" aria-label="${esc(item.id)} 当地文案"></textarea></label><small class="sales-candidate-reason">${esc(item.reason)}${item.sourcePointIndexes.length ? ` · 原始卖点 ${item.sourcePointIndexes.join("、")}` : " · 待补充商品依据"}</small><label class="sales-candidate-evidence">核实依据${item.needsConfirmation ? "（选用时必填）" : "（可补充）"}<input type="text" data-sales-field="evidence" maxlength="1000" placeholder="规格页、兼容条件、证书编号或活动详情" aria-label="${esc(item.id)} 核实依据" /></label></article>`).join("")}</div></details>`).join("") : `<div class="sales-empty${running ? " is-loading" : ""}"><span class="sales-empty-mark" aria-hidden="true">${running ? "···" : "01"}</span><strong>${running ? "正在构建这件商品的销售策划" : "销售方向，先由你把关"}</strong><p>${running ? "整理商品事实 → 分层卖点 → 生成双语候选" : "先填写商品与真实卖点。AI 会给出标题、主卖点、销售语和组合建议，由你选定后再编排图片。"}</p></div>`;
+      board.querySelectorAll("[data-sales-field]").forEach((input) => input.addEventListener(input.type === "radio" || input.type === "checkbox" ? "change" : "input", () => {
+        const id = input.closest("[data-candidate]").dataset.candidate, field = input.dataset.salesField;
+        app.setSalesCandidate(id, { [field]: field === "selected" ? input.checked : input.value });
+      }));
+    }
+    board.querySelectorAll("[data-candidate]").forEach((card) => {
+      const candidate = draft.find((item) => item.id === card.dataset.candidate); if (!candidate) return;
+      card.classList.toggle("is-selected", candidate.selected);
+      card.querySelectorAll("[data-sales-field]").forEach((input) => {
+        if (input.dataset.salesField === "selected") { input.disabled = locked; input.checked = candidate.selected; }
+        else {
+          input.readOnly = locked;
+          if (document.activeElement !== input && input.value !== candidate[input.dataset.salesField]) input.value = candidate[input.dataset.salesField] || "";
+        }
+      });
+    });
+  }
   function render(state) {
     if (!uiReady) return;
     writeForm(state.form);
@@ -659,7 +767,7 @@
     setText("output-title", state.form.product ? `${state.form.product} · ${market.label} COD 套图` : "新商品 · 专属 AI Prompt");
     setText("stat-total", Number.isFinite(totalCount(state.form)) ? totalCount(state.form) : "—"); setText("stat-hooks", state.form.points.length); setText("stat-locale", state.form.market); setText("stat-locale-label", `${market.language}可见文案`); setText("stat-ratio", ratioLabel(state.form.size)); setText("stat-size-label", state.form.size.replace(/[x×]/i, " × "));
     setText("all-count", totalCount(state.form)); setText("main-count-label", state.form.main); setText("detail-count-label", state.form.detail); setText("pages-tab-label", `${totalCount(state.form)}页分镜`); setText("copy-tab-label", `${market.language}钩子文案`);
-    renderProjectControls(state); renderReferences(state); renderPages(state); renderPromptStatus(state); renderHooks(state); renderAnalysis(state); renderQuality(state); renderGallery(state); renderImageStatus(state); saveDraft(state);
+    renderProjectControls(state); renderReferences(state); renderPages(state); renderPromptStatus(state); renderSales(state); renderHooks(state); renderAnalysis(state); renderQuality(state); renderGallery(state); renderImageStatus(state); saveDraft(state);
   }
   async function copyText(value) {
     if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(value);
@@ -690,7 +798,7 @@
     } catch (error) { toast(error.message); }
   }
   function selectTab(name) {
-    document.querySelectorAll(".output-tab").forEach((tab) => { tab.classList.toggle("active", tab.dataset.tab === name); tab.setAttribute("aria-selected", String(tab.dataset.tab === name)); });
+    document.querySelectorAll(".output-tab").forEach((tab) => { tab.classList.toggle("active", tab.dataset.tab === name); tab.setAttribute("aria-selected", String(tab.dataset.tab === name)); tab.tabIndex = tab.dataset.tab === name ? 0 : -1; });
     document.querySelectorAll(".tab-content").forEach((content) => content.classList.toggle("active", content.id === `tab-${name}`));
   }
   const AI_DIRECTOR_MODEL_PRESETS = ["deepseek-v4.1-flash", "gpt-5.6-terra", "gpt-5.6-sol", "gemini-3-flash-agent", "claude-sonnet-4-6"];
@@ -830,7 +938,14 @@
     $("cod-director-custom-model-input")?.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); if (!event.isComposing) addCodDirectorCustomModel(); } });
     click("new-product-btn", () => app.newProduct()); click("reset-btn", () => app.newProduct()); click("save-project-btn", () => app.saveProject());
     click("load-project-btn", () => app.openProject($("project-select")?.value)); click("load-version-btn", () => app.openProject(app.state.project?.id, Number($("project-version")?.value)));
-    click("generate-btn", () => { selectTab("master"); void app.generate("fresh"); }); click("analyze-ai-btn", () => { selectTab("master"); void app.generate("fresh"); }); click("resume-prompts-btn", () => app.generate("resume")); click("cancel-generation-btn", () => app.stop());
+    const workflow = () => { selectTab(!app.state.dirty && app.state.project?.salesPlan?.status === "confirmed" ? "master" : "sales"); void app.startWorkflow(); };
+    click("generate-btn", workflow); click("analyze-ai-btn", workflow);
+    click("sales-replan-btn", () => app.planSales()); click("sales-confirm-btn", () => app.confirmSales());
+    click("sales-generate-btn", async () => {
+      if (app.state.project?.salesPlan?.status === "confirmed") { selectTab("master"); await app.startWorkflow(); }
+      else { await app.confirmSales(true); if (["planning", "generating", "complete"].includes(app.state.project?.status)) selectTab("master"); }
+    });
+    click("resume-prompts-btn", () => app.generate("resume")); click("cancel-generation-btn", () => app.stop());
     [["copy-master-btn", "master"], ["copy-suite-btn", "suite"], ["copy-pages-btn", "pages"], ["copy-analysis-btn", "analysis"], ["copy-selected-page-btn", "page"], ["copy-execution-btn", "page"]].forEach(([id, kind]) => click(id, () => guardedCopy(kind)));
     $("export-mode")?.addEventListener("change", (event) => { app.state.exportMode = event.target.value === "standalone" ? "standalone" : "compact"; app.emit(); });
     click("download-btn", downloadPack); click("save-page-prompt-btn", () => app.savePage($("page-prompt-editor")?.value || "")); click("rewrite-page-btn", () => app.generate("page", $("page-rewrite-notes")?.value || "")); $("page-prompt-editor")?.addEventListener("input", (event) => app.setPageEditor(event.target.value));
@@ -843,7 +958,17 @@
     click("archive-images-btn", () => app.archiveImages()); $("download-images-btn")?.addEventListener("click", (event) => { if (!materialEntries(app.state.project).length) event.preventDefault(); });
     document.querySelectorAll(".small-copy-btn[data-copy-target]").forEach((button) => button.addEventListener("click", () => guardedCopy("master")));
     document.querySelectorAll(".page-filter-btn").forEach((button) => button.addEventListener("click", () => app.setFilter(button.dataset.section)));
-    document.querySelectorAll(".output-tab").forEach((tab) => tab.addEventListener("click", () => selectTab(tab.dataset.tab)));
+    const tabs = [...document.querySelectorAll(".output-tab")];
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+        selectTab(tabs[next].dataset.tab); tabs[next].focus();
+      });
+    });
+    selectTab("sales");
     const files = $("reference-files"), dropzone = document.querySelector(".upload-dropzone");
     const acceptFiles = (list) => {
       const all = Array.from(list || []), accepted = all.filter((file) => ["image/jpeg", "image/png", "image/webp"].includes(file.type));

@@ -2,6 +2,7 @@ const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:a
 const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const revision = source.match(/const AI_VISUAL_DESIGN_REVISION = '([^']+)'/)[1];
 const context = {
+  JP25Workbench: require('../static/jp25-workbench.js'),
   AI_VISUAL_DESIGN_REVISION: revision,
   state: {aiImages: {conversations: []}},
   aiImageOptions: () => ({}), aiImageSkillConfig: () => ({}), aiImageDefaultModel: () => 'fixture',
@@ -9,7 +10,7 @@ const context = {
   syncAiImageStateFromConversation: () => {}, URL: {createObjectURL: () => 'blob:new-copy'},
 };
 vm.createContext(context);
-for (const name of ['aiImageVisualDesignOutdated', 'renderVisualAgentDesignUpgrade', 'startVisualAgentDesignUpgrade', 'createAiImageConversation', 'aiImageCodSuiteNeedsPlanRefresh']) {
+for (const name of ['aiImageActiveConversation', 'aiImageVisualDesignOutdated', 'renderVisualAgentDesignUpgrade', 'startVisualAgentDesignUpgrade', 'createAiImageConversation', 'aiImageCodSuiteNeedsPlanRefresh']) {
   const start = source.indexOf('function ' + name + '('), end = source.indexOf('\nfunction ', start + 1);
   assert.ok(start >= 0 && end > start, name);
   vm.runInContext(source.slice(start, end), context);

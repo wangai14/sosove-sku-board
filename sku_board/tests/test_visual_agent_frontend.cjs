@@ -5,6 +5,7 @@ const {File} = require('node:buffer');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../static/app.js'), 'utf8');
 const context = {
   FormData,
+  JP25Workbench: require('../static/jp25-workbench.js'),
   aiImageSuiteReferencesForPage: c => c.referenceImages.slice(0, 1),
   aiImageReferenceRoleKey: r => r.role,
   aiImageGenerationProfile: () => ({key: 'standard'}),

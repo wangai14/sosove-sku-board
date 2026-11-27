@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const ui=require('../static/visual-director.js');
+assert(ui.executionCard({}).includes('后端待加载'));
+const p={executionContractVersion:'v1',analysis:{productCategory:'pants',skuVariants:[{id:'black',name:'黑色',status:'observed',sourceIndexes:[3],trim:'浅色腰边'},{id:'brown',name:'棕色',status:'pending',sourceIndexes:[],trim:''}]}};
+const sku=ui.executionCard(p);assert(sku.includes('黑色'));assert(sku.includes('原图 3'));assert(sku.includes('待确认'));
+const rich=ui.richCopyBlock({headline:'标题',subtitle:'副标题',labels:['标签'],sellingModules:[{title:'结构',description:'解释句',icon:'<script>'}]});
+assert(rich.includes('解释句'));assert(!rich.includes('<script>'));
+const binding=ui.executionBinding({layoutContract:{family:'locator_macro',readingOrder:'整体→局部'},variantContract:[{name:'黑色',trim:'浅腰边'}],identityContract:{originalSourceIndex:4}});
+assert(binding.includes('locator_macro'));assert(binding.includes('原素材 4'));
+const reports=ui.renderReviewCards({renderReviews:[{page:1,status:'reviewed',summary:'<img src=x>',issues:[{category:'product',severity:'medium',box:[.2,.3,.4,.2],title:'腰头',observation:'待核对',suggestion:'只改腰头'}]}]});
+assert(reports.includes('只改腰头'));assert(!reports.includes('<img src=x>'));assert(reports.includes('20%'));
+const app=fs.readFileSync(require.resolve('../static/visual-director.js'),'utf8');
+assert(app.includes("turn('review_pages'"));assert(!app.includes("action==='review-samples')await pageAction('render'"));
+console.log('Robot execution: rich copy, SKU status/source map, layout/identity contracts and review-only UI passed');

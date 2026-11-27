@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 import csv
+import sqlite3
 from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
@@ -32,8 +33,18 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from shopline_monitor.backend import ShoplineClient, load_local_env_files
 from sku_board import jp25_creative
+from sku_board import jp25_storyboard
+from sku_board import jp25_visual_brief
 from sku_board import jp25_workbench
+from sku_board import jp34_slots
+from sku_board import jp25_content
+from sku_board import jp25_product
+from sku_board import jp25_render
+from sku_board import jp25_semantic
 from sku_board import jp25_art_direction
+from sku_board import jp25_prompt_authoring
+from sku_board import jp25_continuous, jp25_suite_direction
+from sku_board import aplus_workbench
 from sku_board import jp25_source
 from sku_board import cod_content
 from sku_board import cod_main_density
@@ -50,6 +61,8 @@ from sku_board.visual_agents.store import Store as VisualAgentStore
 from sku_board import market_localization
 from sku_board import cod_strip
 from sku_board import image_cancellation
+from sku_board import obsidian_knowledge
+from sku_board import prompt_agent, design_robot, robot_studio
 
 
 def _load_sku_board_env_files() -> None:
@@ -149,6 +162,7 @@ META_OAUTH_STATES: dict[str, dict[str, Any]] = {}
 _META_AD_ANALYSIS_MODULE: Any | None = None
 _AI_IMAGE_NODE_RUNTIME_LOCK = threading.Lock()
 _AI_IMAGE_NODE_RUNTIME_STATS: dict[str, dict[str, Any]] = {}
+_AI_IMAGE_CODEX_REQUEST_LOCK = threading.Lock()
 _AI_IMAGE_HEALTH_MONITOR_LOCK = threading.Lock()
 _AI_IMAGE_HEALTH_MONITOR_THREAD: threading.Thread | None = None
 _AI_IMAGE_HEALTH_MONITOR_READY = threading.Event()
@@ -4277,6 +4291,175 @@ def get_ai_image_config(actor: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def get_ai_image_models(actor: dict[str, Any], refresh: bool = False) -> dict[str, Any]:
+    """Read saved ChatGPT2API directories only; no arbitrary URL or image call."""
+    if not can_use_ai_image(actor):
+        raise PermissionError('当前账号没有读取生图模型的权限')
+    from sku_board import image_model_catalog
+    try:
+        nodes = chatgpt2api_service_nodes()
+    except ValueError:
+        nodes = []
+    return {'ok': True, 'catalog': image_model_catalog.fetch(nodes, refresh=refresh)}
+
+
+def archive_ai_image_knowledge(payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if not can_use_ai_image(actor):
+        raise PermissionError('当前账号没有策划归档权限')
+    return {'ok': True, 'archive': obsidian_knowledge.archive(payload)}
+
+
+def design_robot_create(fields: dict[str, Any], files: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    design_robot.owner(actor)
+    selected = sorted([(k,v) for k,v in files.items() if re.fullmatch(r'reference\d+', k)],
+                      key=lambda item: int(item[0][9:]))
+    if not 1 <= len(selected) <= 16:
+        raise ValueError('请上传 1–16 张产品或设计参考图片')
+    images = [read_ai_image_upload(item, '设计参考图') for _, item in selected]
+    return {'ok': True, 'project': design_robot.create(VisualAgentStore(DATA_DIR), actor, fields, images)}
+
+
+_ROBOT_QUEUE_HEALTH_LOCK = threading.Lock()
+_ROBOT_QUEUE_HEALTH_CHECKED = 0.0
+
+
+def design_robot_queue_readiness(actor: dict[str, Any], model: str) -> dict[str, Any]:
+    """No image submission: wait/reprobe rather than spend one job per outage."""
+    global _ROBOT_QUEUE_HEALTH_CHECKED
+    await_ai_image_health_monitor_ready()
+    nodes = [acore_image_service_node()] if is_acore_image_model(model) else chatgpt2api_service_nodes()
+    nodes = [node for node in nodes if node]
+    def count_ready():
+        with _AI_IMAGE_NODE_RUNTIME_LOCK:
+            return sum(ai_image_node_health_is_schedulable(_AI_IMAGE_NODE_RUNTIME_STATS.get(text(n.get('id')),{})) for n in nodes)
+    if count_ready():return {'ready':True}
+    if time.time()-_ROBOT_QUEUE_HEALTH_CHECKED>=30 and _ROBOT_QUEUE_HEALTH_LOCK.acquire(blocking=False):
+        try:
+            _ROBOT_QUEUE_HEALTH_CHECKED=time.time()
+            check_ai_image_service(actor)
+        finally:_ROBOT_QUEUE_HEALTH_LOCK.release()
+    return {'ready':bool(count_ready()),'message':'生图节点暂不可调度，正在等待并重新检测；未提交的新页不消耗生图次数。持续3分钟未恢复将保留进度暂停。'}
+
+
+def design_robot_queue_actor(username: str) -> dict[str, Any]:
+    actor = find_user(load_board(), username)
+    if not actor or not can_use_ai_image(actor):
+        raise ValueError('队列账号已停用或生图权限已变化，请重新登录核对')
+    return public_user(actor)
+
+
+def find_design_robot_image_job(ticket_id: str, actor: dict[str, Any]) -> str | None:
+    # Local durable job lookup only. Never submit or probe an upstream service.
+    with _AI_IMAGE_JOB_LOCK:
+        jobs = [key for key, job in _AI_IMAGE_JOBS.items()
+                if job.get('owner') == actor.get('username')
+                and (job.get('payload') or {}).get('promptAgentTicket') == ticket_id]
+    if len(jobs) > 1:
+        raise ValueError('同一提交凭据对应多个任务，请保留记录核对')
+    return jobs[0] if jobs else None
+
+
+def resume_design_robot_queues() -> dict[str, int]:
+    from . import robot_render_queue
+    return robot_render_queue.resume_on_startup(sys.modules[__name__], VisualAgentStore(DATA_DIR))
+
+
+def design_robot_action(payload: dict[str, Any], actor: dict[str, Any], action: str) -> dict[str, Any]:
+    store = VisualAgentStore(DATA_DIR)
+    if action.startswith('queue-'):
+        from . import robot_render_queue as queues
+        design_robot.owner(actor)
+        if not can_use_ai_image(actor): raise ValueError('当前账号没有生图权限')
+        methods = {'queue-preview': queues.preview, 'queue-start': queues.start, 'queue-resume': queues.resume}
+        if action in methods: return methods[action](sys.modules[__name__], store, actor, payload)
+        if action == 'queue-status': return queues.refresh(sys.modules[__name__], store, actor, payload)
+        if action == 'queue-stop': return queues.stop(store, actor, payload)
+        raise ValueError('队列动作异常')
+    if action in {'suite-step', 'suite-state'}:
+        from . import robot_main_panel
+        if action == 'suite-state': return robot_main_panel.view(store, actor, payload.get('sessionId'))
+        return run_ai_operation(payload, actor, lambda: robot_main_panel.step(sys.modules[__name__], store, actor, payload))
+    if action == 'capabilities':
+        design_robot.owner(actor)
+        return {'ok': True, 'version': 'robot-studio-tools-v1', 'features': ['diagnosis', 'region-edit', 'live-search'], 'designFeatures': ['execution-contract', 'saved-render-review'], 'knowledgeFeatures': ['pending-archive', 'human-review', 'pinned-retrieval']}
+    if action == 'history': return {'ok': True, 'projects': design_robot.history(store, actor)}
+    if action == 'creative-draft': return {'ok': True, 'project': design_robot.fork_creative_draft(store, actor, payload)}
+    if action == 'session':
+        from . import robot_render_queue as queues
+        project = design_robot.read(store, actor, payload.get('sessionId'))
+        project.update(renderQueueVersion=queues.VERSION, renderQueues=queues.list_queues(store, actor, project['sessionId']))
+        return {'ok': True, 'project': project}
+    if action in {'knowledge-state','knowledge-refresh','knowledge-archive','knowledge-review'}:
+        from . import robot_knowledge
+        if action == 'knowledge-state': return {'ok': True, 'project': design_robot.read(store, actor, payload.get('sessionId'))}
+        if action == 'knowledge-refresh': return {'ok': True, 'project': robot_knowledge.refresh(store, actor, payload)}
+        if action == 'knowledge-archive':
+            record = robot_knowledge.archive_project(sys.modules[__name__], store, actor, payload)
+            return {'ok': True, 'archive': record, 'project': design_robot.read(store, actor, payload.get('sessionId'))}
+        record = robot_knowledge.approve_method(sys.modules[__name__], store, actor, payload)
+        return {'ok': True, 'approval': record, 'project': design_robot.read(store, actor, payload.get('sessionId'))}
+    if action == 'turn': return run_ai_operation(payload, actor, lambda: {'ok': True, 'project': design_robot.turn(sys.modules[__name__], store, actor, payload)})
+    if action == 'style-save': return {'ok': True, 'project': design_robot.save_style(store, actor, payload)}
+    if action == 'prompt-recompile': return {'ok': True, 'project': design_robot.recompile(store, actor, payload)}
+    if action == 'accept': return {'ok': True, 'project': design_robot.accept(store, actor, payload)}
+    if action == 'render': return run_ai_operation(payload, actor, lambda: design_robot.render(sys.modules[__name__], store, actor, payload))
+    if action == 'edit-prepare': return {'ok': True, 'project': robot_studio.prepare(store, actor, payload)}
+    if action == 'edit-accept': return {'ok': True, 'project': robot_studio.accept(store, actor, payload)}
+    if action == 'edit-render': return robot_studio.render(sys.modules[__name__], store, actor, payload)
+    raise ValueError('设计机器人动作异常')
+
+
+def design_robot_asset(fields: dict[str, Any], files: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    design_robot.owner(actor)
+    upload = read_ai_image_upload(files.get('image'), '待诊断或编辑图片')
+    return {'ok': True, 'project': robot_studio.upload(VisualAgentStore(DATA_DIR), actor, fields, upload)}
+
+
+def design_robot_suite_create(fields: dict[str, Any], files: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    from . import robot_main_panel
+    design_robot.owner(actor)
+    keys=sorted((k for k in files if re.fullmatch(r'reference\d+', k)),key=lambda k:int(k[9:]))
+    images=[read_ai_image_upload(files[k], '机器人原始参考图') for k in keys]
+    settings=load_ai_director_settings()
+    if not settings.get('enabled'): raise ValueError('请先启用AI导演模型，机器人策划不会回退旧流程')
+    return robot_main_panel.create(VisualAgentStore(DATA_DIR), actor, fields, images, text(settings.get('model')))
+
+
+def design_robot_reference(session_id: str, index: str, actor: dict[str, Any], *, asset: bool = False) -> tuple[bytes, str]:
+    if asset:
+        _, data, mime = robot_studio.read_source(VisualAgentStore(DATA_DIR), actor, session_id, {'kind': 'asset', 'id': index}, True)
+    else:
+        _, data, mime = design_robot.reference(VisualAgentStore(DATA_DIR), actor, session_id, index)
+    return data, mime
+
+
+def prompt_agent_session(payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    user = prompt_agent.owner(actor)
+    store = VisualAgentStore(DATA_DIR)
+    session_id = payload.get('sessionId') or store.get(user, 'prompt-agent-start', text(payload.get('requestId')))
+    return {'ok': True, 'agent': prompt_agent.read(store, actor, session_id)}
+
+
+def prompt_agent_accept(payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    return {'ok': True, 'agent': prompt_agent.accept(VisualAgentStore(DATA_DIR), actor, payload)}
+
+
+def prompt_agent_upload(fields: dict[str, Any], files: dict[str, Any], actor: dict[str, Any], *, render: bool = False) -> dict[str, Any]:
+    prompt_agent.owner(actor)
+    selected = sorted([(k,v) for k,v in files.items() if re.fullmatch(r'reference\d+', k)],
+                      key=lambda item: int(item[0][9:]))
+    if not 1 <= len(selected) <= 16:
+        raise ValueError('请附上当前任务的 1–16 张原始参考图')
+    images = [read_ai_image_upload(item, '参考图') for _, item in selected]
+    for _, item in selected:
+        item.file.seek(0)
+    store = VisualAgentStore(DATA_DIR)
+    if render:
+        return prompt_agent.render(sys.modules[__name__], store, actor, fields, images, dict(selected))
+    payload = {**fields, 'revision': int(number(fields.get('revision'), 0))}
+    return {'ok': True, 'agent': prompt_agent.chat(sys.modules[__name__], store, actor, payload, images)}
+
+
 def resolve_ad_launch_product(board: dict[str, Any], payload: dict[str, Any]) -> dict[str, str]:
     sku = text(payload.get("sku"))
     matched = find_item(board.get("items", []), sku) if sku else None
@@ -4779,6 +4962,9 @@ def record_ai_image_node_health(result: dict[str, Any]) -> None:
         stats["healthCheckedAt"] = text(result.get("checkedAt"), now_iso())
         stats["accountPoolTotal"] = int(number(result.get("accountPoolTotal"), 0))
         stats["accountPoolReady"] = int(number(result.get("accountPoolReady"), 0))
+        if result.get("modelsHttpStatus") == 200 or result.get("models"):
+            stats["models"] = list(result.get("models") or [])
+            stats["modelsCheckedTs"] = now_ts
         if status in {"ok", "warning"}:
             stats["healthBlockedUntilTs"] = 0.0
             stats["healthBlockedUntil"] = ""
@@ -4792,6 +4978,96 @@ def record_ai_image_node_health(result: dict[str, Any]) -> None:
             )
             stats["healthBlockedUntilTs"] = blocked_until_ts
             stats["healthBlockedUntil"] = datetime.fromtimestamp(blocked_until_ts, timezone.utc).isoformat()
+
+
+def chatgpt2api_nodes_for_model(nodes: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    """Never send Codex to a legacy node which silently routes it to Web."""
+    selected = text(model) or chatgpt2api_default_image_model()
+    from sku_board import image_model_catalog
+    if selected not in CHATGPT2API_IMAGE_MODELS and image_model_catalog.recognized(selected):
+        supported, catalog = image_model_catalog.supported_nodes(nodes, selected)
+        if not supported:
+            code = 'IMAGE_MODEL_UNCONFIRMED' if catalog['status'] in {'partial', 'error'} else 'IMAGE_MODEL_UNAVAILABLE'
+            raise ValueError(f'[{code}] 节点目录尚未确认支持模型 {selected}；请刷新上游模型后重新选择，未提交生图。')
+        return supported
+    if selected != "codex-gpt-image-2":
+        return nodes
+    outcomes: dict[str, str] = {}
+    catalogs: dict[str, list[str]] = {}
+
+    def supports(node: dict[str, Any]) -> bool:
+        node_id = text(node.get("id"))
+        with _AI_IMAGE_NODE_RUNTIME_LOCK:
+            stats = dict(_AI_IMAGE_NODE_RUNTIME_STATS.get(node_id) or {})
+        models = stats.get("models")
+        if isinstance(models, list) and time.time() - number(stats.get("modelsCheckedTs"), 0) < 300:
+            with _AI_IMAGE_NODE_RUNTIME_LOCK:
+                outcomes[node_id] = 'cached catalog'
+                catalogs[node_id] = list(models)
+            return selected in models
+        import requests
+        try:
+            response = requests.get(
+                f"{text(node.get('baseUrl'))}/models",
+                headers={"Authorization": f"Bearer {text(node.get('authKey'))}"},
+                timeout=8,
+            )
+            body = response.json() if response.ok else {}
+            entries = body.get("data") if isinstance(body, dict) else None
+            with _AI_IMAGE_NODE_RUNTIME_LOCK:
+                status = getattr(response, 'status_code', None)
+                outcomes[node_id] = f'HTTP {status}' if isinstance(status, int) else 'catalog response'
+            if not isinstance(entries, list):
+                return False
+            models = [text(item.get("id")) if isinstance(item, dict) else text(item) for item in entries]
+            with _AI_IMAGE_NODE_RUNTIME_LOCK:
+                stats = _AI_IMAGE_NODE_RUNTIME_STATS.setdefault(node_id, {})
+                stats.update(models=models, modelsCheckedTs=time.time())
+                catalogs[node_id] = list(models)
+            return selected in models
+        except (requests.RequestException, ValueError) as exc:
+            with _AI_IMAGE_NODE_RUNTIME_LOCK:
+                outcomes[node_id] = type(exc).__name__
+            return False
+
+    from sku_board.image_cancellation import OperationExecutor
+    with OperationExecutor(max_workers=min(8, max(1, len(nodes)))) as executor:
+        supported = [node for node, ready in zip(nodes, executor.map(supports, nodes)) if ready]
+    if not supported:
+        if nodes and len(catalogs) == len(nodes):
+            # A successful directory lookup proves an advertised capability,
+            # not account availability or an actual successful image render.
+            alternatives = [m for m in CHATGPT2API_IMAGE_MODELS if m != selected
+                            and any(m in ids for ids in catalogs.values())]
+            suffix = (' 目录内其他模型：' + '、'.join(alternatives) + '；请手动选择或恢复所选模型的节点。') if alternatives else ''
+            raise ValueError(f'[IMAGE_MODEL_UNAVAILABLE] 当前节点不支持所选模型 {selected}：'
+                             f'已核对 {len(nodes)} 个模型目录，均未列出该模型；未提交生图。' + suffix)
+        details = '; '.join(f'{node_id}: {status}' for node_id,status in outcomes.items())
+        raise ValueError(f'[IMAGE_MODEL_UNCONFIRMED] 目录检测未完成，尚未确认支持模型 {selected}；'
+                         '未提交生图。请检查鉴权或连接后重新检测。' + limited_text(details,limit=500))
+    return supported
+
+
+@contextmanager
+def ai_image_model_request_slot(model: str):
+    """Codex pools are scarce: queue requests without changing the chosen model."""
+    if text(model) != "codex-gpt-image-2":
+        yield
+        return
+    started = time.monotonic()
+    timeout = clamp(int(number(os.environ.get("CHATGPT2API_IMAGE_QUEUE_TIMEOUT"), 600)), 30, 1800)
+    acquired = False
+    try:
+        while not acquired:
+            image_cancellation.check()
+            if time.monotonic() - started >= timeout:
+                raise ValueError("Codex 生图排队超时；请等待当前图片完成后重试。")
+            acquired = _AI_IMAGE_CODEX_REQUEST_LOCK.acquire(timeout=0.25)
+        image_cancellation.check()
+        yield
+    finally:
+        if acquired:
+            _AI_IMAGE_CODEX_REQUEST_LOCK.release()
 
 
 def reserve_ai_image_generation_nodes(nodes: list[dict[str, Any]], page_indexes: list[int]) -> tuple[list[int], set[int]]:
@@ -4827,7 +5103,9 @@ def reserve_ai_image_generation_nodes(nodes: list[dict[str, Any]], page_indexes:
             # fallback reintroduced a known HTTP 530 node exactly when the good
             # nodes were busy, turning a recoverable provider retry into a hard
             # page failure.
-            available = schedulable or snapshots
+            available = schedulable
+            if not available:
+                raise ValueError('[IMAGE_NODES_UNAVAILABLE] 所有已检测节点当前均不可调度；请恢复节点连接、鉴权或账号额度后重新检测。本次未分配远端生图请求。')
         local_load = {int(item["index"]): int(number(item.get("inFlight"), 0)) for item in available}
         assignments: list[int] = []
         for page_index in page_indexes:
@@ -5228,6 +5506,13 @@ def chatgpt2api_root_url() -> str:
 
 def chatgpt2api_auth_key() -> str:
     return text(chatgpt2api_service_nodes()[0].get("authKey"))
+
+
+def chatgpt2api_sync_image_node(model: str) -> dict[str, Any]:
+    from sku_board import image_model_catalog
+    if model == "codex-gpt-image-2" or (model not in CHATGPT2API_IMAGE_MODELS and image_model_catalog.recognized(model)):
+        return chatgpt2api_nodes_for_model(chatgpt2api_service_nodes(), model)[0]
+    return {"authKey": chatgpt2api_auth_key(), "baseUrl": chatgpt2api_base_url()}
 
 
 def linkfox_cloth_skill_root() -> Path:
@@ -6276,6 +6561,7 @@ def ai_director_retryable_transport_error(value: Any) -> bool:
         marker in message
         for marker in (
             "http 408",
+            "http 520",
             "stream disconnected",
             "stream closed before response.completed",
             "response.completed",
@@ -6308,6 +6594,13 @@ def ai_director_json_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
                 result[index] = {**message, 'content': [*content, {'type': 'text', 'text': instruction}]}
             return result
     return [*result, {'role': 'user', 'content': instruction}]
+
+
+def ai_director_upstream_session_error(value: Any) -> bool:
+    message = text(value).lower()
+    return any(marker in message for marker in (
+        "conversation id missing", "failed channel verification", "上游会话被拦截", "渠道校验失败",
+    ))
 
 
 def invoke_ai_director_chat_once(settings: dict[str, Any], messages: list[dict[str, Any]]) -> tuple[str, int]:
@@ -6355,12 +6648,14 @@ def invoke_ai_director_chat_once(settings: dict[str, Any], messages: list[dict[s
                 "messages": ai_director_json_messages(messages) if settings.get("_jsonObject") else messages,
                 "stream": False,
                 "max_tokens": max_output_tokens,
+                **({"reasoning_effort": "low"}
+                   if settings.get('_reasoningEffort') == 'low' and model.lower().startswith('gpt-') else {}),
                 **({"response_format": {"type": "json_object"}} if settings.get("_jsonObject") else {}),
                 # The local gateway defaults DeepSeek to high thinking. For
                 # JP25 this can consume the whole 6,500-token plan allowance
                 # without emitting a single character of the required JSON.
                 **({"thinking": {"type": "disabled"}}
-                   if settings.get("_jp25CreativePlanning") and model.lower().startswith("deepseek") else {}),
+                   if (settings.get("_jp25CreativePlanning") or settings.get("_disableThinking")) and model.lower().startswith("deepseek") else {}),
             },
             timeout=(connect_timeout, read_timeout),
         )
@@ -6386,6 +6681,16 @@ def invoke_ai_director_chat_once(settings: dict[str, Any], messages: list[dict[s
                 error_value = error_value.get("message") or error_value.get("code") or error_value
         except ValueError:
             error_value = limited_text(response.text, "空响应", 320)
+        if response.status_code == 400 and ai_director_upstream_session_error(error_value):
+            # The gateway hides this cause after a long localized displayMsg.
+            # Do not fabricate a conversation ID or retry the same blocked channel.
+            request_id = re.search(r'"requestId"\s*:\s*"([A-Za-z0-9_-]{1,100})"', text(error_value))
+            suffix = f" 请求编号：{request_id.group(1)}。" if request_id else ""
+            raise ValueError(
+                "AI 导演上游会话被拦截（HTTP 400 / conversation id missing）："
+                "上游会话或客户端渠道校验失败；请由导演接口服务方检查上游会话、授权及协议兼容，或切换已验证可用的导演接口。"
+                + (" 错误码：11128。" if "11128" in text(error_value) else "") + suffix
+            )
         raise ValueError(f"AI 导演返回错误（HTTP {response.status_code}）：{limited_text(error_value, limit=320)}")
     try:
         body = response.json()
@@ -6412,6 +6717,7 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
     requested_model = candidates[0]
     failures: list[dict[str, str]] = []
     endpoint_transport_failed = False
+    endpoint_session_failed = False
     started = time.perf_counter()
     # Apply the saved panel timeout to every model. The older 40-second attempt
     # cap contradicted a 90-second panel setting and left only ~36 seconds for
@@ -6431,6 +6737,7 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
         )
         retry_index = 0
         format_compat_retried = False
+        output_budget_retry = 0
         while True:
             image_cancellation.check()
             remaining = int(deadline - time.monotonic())
@@ -6445,6 +6752,8 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
             attempt_settings = {
                 **settings,
                 "model": model,
+                **({"_maxOutputTokens": output_budget_retry, "_reasoningEffort": "low"}
+                   if output_budget_retry else {}),
                 "_transportDeadline": deadline,
                 "timeout": min(
                     attempt_timeout,
@@ -6469,6 +6778,19 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
                 settings['_lastDirectorTransport'] = attempt_settings.get('_lastDirectorTransport')
                 message = limited_text(exc, "", 260)
                 lowered = message.lower()
+                # GPT reasoning can use the entire completion allowance before
+                # emitting any JSON. Recover this explicit empty/length case
+                # once on the same model, within the existing round deadline.
+                # Never replay auth errors, ordinary empty replies or partial JSON.
+                attempted_budget = clamp(int(number(attempt_settings.get('_maxOutputTokens'),
+                    number(os.environ.get('AI_DIRECTOR_MAX_OUTPUT_TOKENS'), 7000))), 512, 12000)
+                if (model.lower().startswith('gpt-') and not output_budget_retry
+                        and attempt_settings.get('_responseFinishReason') == 'length'
+                        and 'AI 导演没有返回方案正文' in message
+                        and attempted_budget < 12000 and int(deadline - time.monotonic()) >= 8):
+                    output_budget_retry = min(12000, attempted_budget * 2)
+                    failures.append({'model': model, 'status': 'output-budget-retry', 'message': message})
+                    continue
                 unsupported_format = ('http 400' in lowered and 'response_format' in lowered
                                       and any(v in lowered for v in ('unsupported', 'not supported', 'unknown', 'unrecognized')))
                 missing_json_input = (any(code in lowered for code in ('http 400', 'http 502'))
@@ -6492,6 +6814,7 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
                     continue
                 failures.append({"model": model, "status": "failed", "message": message})
                 lowered = message.lower()
+                endpoint_session_failed = ai_director_upstream_session_error(message)
                 # A socket/TLS/upload failure belongs to this endpoint, not the
                 # selected model. Do not upload the same multi-MB body again to
                 # the same host under another model name.
@@ -6502,7 +6825,7 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
                 # A gateway response is endpoint-wide rather than model-specific;
                 # sending the same large request to the fallback model repeats the
                 # same 524 wait and blocks the suite-plan HTTP request.
-                if endpoint_transport_failed or any(
+                if endpoint_transport_failed or endpoint_session_failed or any(
                     marker in lowered
                     for marker in (
                         "http 502",
@@ -6523,9 +6846,11 @@ def invoke_ai_director_chat(settings: dict[str, Any], messages: list[dict[str, A
         "model": candidates[-1] if candidates else "",
         "fallbackUsed": len(candidates) > 1,
         "attempts": failures,
+        "sessionBlocked": endpoint_session_failed,
     }
     summary = "；".join(f"{item['model']}：{item['message']}" for item in failures)
-    label = 'AI 导演接口传输未完成' if endpoint_transport_failed else 'AI 导演模型链均未成功'
+    label = ('AI 导演上游会话不可用' if endpoint_session_failed else
+             'AI 导演接口传输未完成' if endpoint_transport_failed else 'AI 导演模型链均未成功')
     raise ValueError(f"{label}：{limited_text(summary, '', 720)}")
 
 
@@ -6695,7 +7020,7 @@ def check_chatgpt2api_node(node: dict[str, Any], timeout: int, tasks_enabled: bo
             models_body = {}
         data = models_body.get("data") if isinstance(models_body, dict) else None
         if isinstance(data, list):
-            for model in data[:12]:
+            for model in data[:512]:
                 if isinstance(model, dict) and text(model.get("id")):
                     models.append(text(model.get("id")))
                 elif text(model):
@@ -7149,7 +7474,7 @@ def nested_error_text(value: Any) -> str:
         except TypeError:
             return text(value)
     if isinstance(value, list):
-        return "；".join(filter(Boolean, (nested_error_text(item) for item in value)))[:500]
+        return "；".join(filter(None, (nested_error_text(item) for item in value)))[:500]
     return text(value)
 
 
@@ -7172,7 +7497,7 @@ def chatgpt2api_task_status(task: Any) -> str:
     status = text(task.get("status")).lower()
     if status in {"success", "succeeded", "completed", "complete"}:
         return "success"
-    if status in {"error", "failed", "failure", "cancelled", "canceled"}:
+    if status in {"error", "failed", "failure", "cancelled", "canceled", "text_review"}:
         return "error"
     return status
 
@@ -7232,6 +7557,9 @@ def chatgpt2api_task_error(task: Any) -> str:
     for key in ("error", "public_error", "detail", "message", "error_code"):
         message = nested_error_text(task.get(key))
         if message:
+            code = text(task.get("error_code"))
+            if code in {"no_available_account", "upstream_connection_timeout"} and code not in message:
+                return f"{message} [{code}]"
             return message
     return ""
 
@@ -7639,6 +7967,47 @@ def ai_image_jp25_page_reference_indexes(
         return []
     page_value = page if isinstance(page, dict) else {}
     bindings = [item for item in (reference_bindings or []) if isinstance(item, dict)]
+    if page_value.get("jp25ReferenceMode") == "textDesign":
+        indexed = {int(number(item.get("index"), 0)): item for item in bindings}
+        human = page_value.get("hasHuman") is not False
+        carousel = page_value.get("carouselPlan") or page_value.get("carouselContract") or {}
+        product_truth = text(carousel.get("productTruthMode")).lower() == "product"
+        if jp25_continuous.active(page_value):
+            # Product-truth pages still need the actual garment even when the
+            # overall task uses text-defined design. Creative scene pages only
+            # need the assigned person identity.
+            if product_truth:
+                products = [i for i in range(1, len(images) + 1)
+                    if text(indexed.get(i, {}).get('role')).lower() in {'product', 'detail', 'usage'}]
+                people = [i for i in range(1, len(images) + 1)
+                    if text(indexed.get(i, {}).get('role')).lower() == 'person']
+                selected = (products[:2] + (people[:1] if human else []))
+                return selected[:clamp(int(max_images), 1, 6)]
+            # Layout/scene originals inform analysis, not a new design's pixels.
+            people = [i for i in range(1, len(images) + 1)
+                if text(indexed.get(i, {}).get('role')).lower() == 'person']
+            return people[:1] if human else []
+        page_text = " ".join(text(page_value.get(key)) for key in
+                             ("pageArchetype", "focusSlot", "role", "focus", "scene", "evidence")).lower()
+        scene_page = bool(re.search(r"lifestyle|scene|场景|生活|通勤", page_text))
+        people, ranked = [], []
+        for index in range(1, len(images) + 1):
+            binding = indexed.get(index, {})
+            role = text(binding.get("role"), "layout").lower()
+            if role == "person":
+                people.append(index)
+                continue
+            keywords = set(re.split(r"[\s,，;；、|]+", text(binding.get("keywords")).lower()))
+            matches = sum(1 for word in keywords if len(word) > 1 and word in page_text)
+            priority = (4 if scene_page else 1) if role == "scene" else (
+                (3 if human else 2) if role == "styleset" else (2 if human else 3))
+            ranked.append((-(matches * 20 + priority), index))
+        # Text-design mode explicitly authorizes style originals. include_style
+        # continues to gate only product-copy mode's separate isolation policy.
+        selected = people[:1] if human else []
+        if ranked:
+            selected.append(min(ranked)[1])
+        return selected[:clamp(int(max_images), 1, 6)]
     binding_by_index = {
         int(number(item.get("index"), 0)): item
         for item in bindings
@@ -7764,6 +8133,8 @@ def ai_image_jp25_page_reference_contract(
     reference_images: list[tuple[str, bytes, str]],
     reference_bindings: list[dict[str, Any]],
     selected_indexes: list[int],
+    *,
+    compact: bool = False,
 ) -> str:
     """Describe the exact per-page originals after transport compaction."""
     binding_by_index = {
@@ -7771,6 +8142,17 @@ def ai_image_jp25_page_reference_contract(
         for item in reference_bindings
         if isinstance(item, dict)
     }
+    if compact:
+        mapped = '; '.join(f"Image {local_index}={text((binding_by_index.get(source_index) or {}).get('role'), 'product')}"
+                           for local_index, source_index in enumerate(selected_indexes, start=1))
+        source_rule = (
+            'The written design controls the target product; uploaded garments are not product facts. '
+            if page.get('jp25ReferenceMode') == 'textDesign' else
+            'Product/detail/usage originals control the exact target product and operation. '
+        )
+        return ('[REFERENCE MAP] ' + (mapped or 'No reference images attached') + '. ' + source_rule +
+                'Person references control identity only. Style/layout/scene references guide craft only; '
+                'exclude their garments, text, logos and unassigned identities. Follow this page\'s authored scene.')
     records: list[str] = []
     for local_index, source_index in enumerate(selected_indexes, start=1):
         binding = binding_by_index.get(source_index) or {}
@@ -7785,6 +8167,10 @@ def ai_image_jp25_page_reference_contract(
         )
         records.append(f"Image {local_index}={label} [{source_note}; file=\"{filename}\"]")
     primary = records[0] if records else "Image 1=主商品"
+    if page.get("jp25ReferenceMode") == "textDesign":
+        return jp25_workbench.TEXT_DESIGN_INSTRUCTION + "\n[REFERENCE-ONLY ORIGINALS] " + (
+            "; ".join(records) if records else "No reference bitmaps are attached to this page"
+        ) + ". Person images control identity only. Layout, style and scene images control composition and photographic craft only; adapt them to this page's authored story. All reference clothing, printed text, claims, logos and identities outside the person reference are excluded. The written target design and approved copy remain authoritative."
     return (
         "[JP25 PAGE-SPECIFIC ORIGINALS — highest reference priority] "
         f"Page {int(number(page.get('page'), 1))} receives only these originals: "
@@ -7918,7 +8304,7 @@ AI_IMAGE_JP_MARKET_RESEARCH = {
 AI_IMAGE_AMAZON_APLUS_COUNT = 9
 AI_IMAGE_AMAZON_APLUS_SIZE = "970x600"
 AI_IMAGE_AMAZON_PROVIDER_SIZE = "1536x1024"
-AI_IMAGE_AMAZON_APLUS_PLAN_VERSION = "amazon-aplus-v8-quality-optimization"
+AI_IMAGE_AMAZON_APLUS_PLAN_VERSION = "amazon-aplus-v9-module-workbench"
 AI_IMAGE_RAKUTEN_SUITE_KEY = "rakuten-jp-product-9"
 AI_IMAGE_RAKUTEN_COUNT = 9
 AI_IMAGE_RAKUTEN_SIZE = "1500x1500"
@@ -7932,6 +8318,12 @@ AI_IMAGE_COD_KR_COUNT = 30
 # layout as an explicit 37-image option.  Existing 30-image jobs remain
 # backwards compatible and continue to use the 8-main + 22-detail contract.
 AI_IMAGE_COD_COUNT_OPTIONS = (8, 12, 16, 20, 24, 30, 37)
+# JP25 page count is user-selectable. New tasks default to the 34-slot apparel
+# profile (jp34_slots); explicit legacy counts such as 25 are kept. The low bound keeps
+# every carousel-contract gate satisfiable, the high bound matches the complete
+# PAGE_PLAN layout.
+AI_IMAGE_JP25_COUNT_OPTIONS = (10, 15, 20, 25, 30, 34)
+AI_IMAGE_JP25_COUNT_RANGE = (10, 34)
 AI_IMAGE_COD_KR_SIZE = "750x1000"
 AI_IMAGE_COD_KR_PLAN_VERSION = "cod-country-v30-all-main"
 AI_IMAGE_COD_DETAIL_COUNT = 22
@@ -7989,10 +8381,10 @@ def ai_image_jp_market_research_instruction() -> str:
 AI_IMAGE_SUITE_CONFIGS = {
     AI_IMAGE_LANDING_SUITE_KEY: {
         "key": AI_IMAGE_LANDING_SUITE_KEY,
-        "count": AI_IMAGE_SUITE_COUNT,
+        "count": jp34_slots.COUNT,
         "size": AI_IMAGE_SUITE_SIZE,
         "planVersion": AI_IMAGE_SUITE_PLAN_VERSION,
-        "label": "日本产品落地页 25图",
+        "label": f"日本服装落地页 {jp34_slots.COUNT}图 · 20轮播＋14详情",
         "unit": "页",
         "materialPrefix": "landing-page",
     },
@@ -9159,6 +9551,7 @@ AI_IMAGE_SUITE_PLAN_FIELDS = (
     "variantDirective",
     "sceneAngleDirective",
     "contentDensity",
+    "textPolicy",
     "supportingDetail",
     "inspirationArchetype",
     "marketResearchVersion",
@@ -9186,6 +9579,11 @@ AI_IMAGE_SUITE_PLAN_FIELDS = (
     "codCopyPolicyVersion",
     "photographyPlanSource",
     "jp25DesignVersion",
+    "jp34LayoutVersion", "jp34SlotKind",
+    "jp25ReferenceMode",
+    "jp25RenderContractVersion", "jp25DirectPromptVersion", "renderGlobalRequirements", "renderProductIdentity", "renderPersonIdentity", "renderProductConstruction",
+    "writtenProductIdentity",
+    "productIdentityContract", "jp25ProductFamily", "jp25SemanticStatus", "jp25SemanticIssue", "jp25AuthoringVersion", "jp25AuthoringStatus", "jp25CopyAuthority",
     "jp25ArtDirection",
     "companyPointRoute",
     "promptGlobalConstraints",
@@ -9540,7 +9938,12 @@ def normalize_ai_image_suite_count(suite_key: Any, value: Any = None) -> int:
     default_count = int(ai_image_suite_config(resolved_suite_key)["count"])
     requested_count = int(number(value, default_count))
     if resolved_suite_key == AI_IMAGE_LANDING_SUITE_KEY:
-        return default_count
+        # New tasks default to the 34-slot profile; PAGE_PLAN covers all 34
+        # pages, so any in-range count (including legacy 25) is valid.
+        # Below 10 the carousel contract gates (five source points, three
+        # product-name pages, one Before/After) stop being satisfiable.
+        low, high = AI_IMAGE_JP25_COUNT_RANGE
+        return requested_count if low <= requested_count <= high else default_count
     if resolved_suite_key == AI_IMAGE_COD_SUITE_KEY:
         # Chat studio supports explicit counts (e.g. 14) between the UI presets.
         # Preserve the requested count instead of silently expanding it to 30.
@@ -9648,8 +10051,30 @@ def ai_image_source_point_verbatim(title_value: Any, description_value: Any = ""
     )
 
 
+def strip_jp25_planning_notes(value: Any) -> str:
+    """Drop the machine-written JP25 workbench notes before parsing user points.
+
+    ``jp25_workbench.planning_brief`` appends a marker line followed by one JSON
+    line (carousel contract, page plan).  That JSON is planning instruction, not
+    user-supplied selling points; parsing it invents phantom points (e.g. a
+    "销量与评价背书" authority point) and shifts every page's source binding.
+    """
+    lines = text(value).splitlines()
+    kept: list[str] = []
+    skip_next = False
+    for line in lines:
+        if skip_next:
+            skip_next = False
+            continue
+        if line.strip() == jp25_workbench.PLANNING_NOTES_MARKER:
+            skip_next = True
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def extract_ai_image_suite_points(brief: str) -> list[dict[str, str]]:
-    source = text(brief)
+    source = strip_jp25_planning_notes(brief)
     points: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
 
@@ -10296,6 +10721,8 @@ def bind_ai_image_primary_reference(
     # Atelier versions already bind numbered references in the exact displayed
     # execution prompt. A transport remap would invalidate that contract.
     if prompt.startswith("[Atelier page "):
+        return prompt, images
+    if '[A+ final photography contract]' in prompt:
         return prompt, images
     if "[COD hook AI product identity]\nThis server-verified online visual analysis" in prompt:
         # The hook router has already selected a variant and compacted its
@@ -11274,6 +11701,71 @@ def build_ai_image_generic_product_pages(
     return pages
 
 
+# Extension pages 26-34 reuse a curated photographic recipe, so each one needs
+# its own focus slot to keep a distinct information job.
+JP25_EXTENSION_FOCUS_SLOTS = {
+    26: "main:0",   # 核心卖点深度图 1
+    27: "main:1",   # 核心卖点深度图 2
+    28: "main:2",   # 核心卖点深度图 3
+    29: "supportDetails",  # 细节合集图
+    30: "quality",  # 面料展示
+    31: "detail:0",  # 季节/搭配图
+    32: "detail:1",  # 生活方式场景 1
+    33: "detail:2",  # 生活方式场景 2
+    34: "detail:3",  # 生活方式场景 3
+}
+
+
+def jp25_fashion_route(
+    count: int,
+    company_five_point_route: bool = True,
+) -> list[tuple[dict[str, Any], str]]:
+    """Return exactly `count` (recipe, pose fingerprint) pairs for a JP25 suite.
+
+    Pages 1-25 use the curated 25-frame arc verbatim, so the default suite is
+    unchanged.  Pages 26-34 are the extension layout already described by
+    ``jp25_workbench.PAGE_PLAN``: they keep a photographic recipe from the
+    curated table but take their role, name and information job from the page
+    plan, and each gets its own focus slot.  Cycling the recipe alone would
+    repeat an earlier page's content, which the carousel contract forbids.
+    """
+    if int(count or 0) == jp34_slots.COUNT:
+        return [(jp34_slots.recipe(n), f'apparel34-slot-{n:02}') for n in range(1, 35)]
+    recipes = (
+        AI_IMAGE_JP_FASHION_25_RECIPES_COMPANY_FIVE
+        if company_five_point_route
+        else AI_IMAGE_JP_FASHION_25_RECIPES_V24
+    )
+    fingerprints = (
+        AI_IMAGE_JP_FASHION_POSE_FINGERPRINTS_COMPANY_FIVE
+        if company_five_point_route
+        else AI_IMAGE_JP_FASHION_POSE_FINGERPRINTS_V24
+    )
+    base = list(zip(recipes, fingerprints))
+    wanted = max(1, int(count or len(base)))
+    if wanted <= len(base):
+        return base[:wanted]
+    route = list(base)
+    for number in range(len(base) + 1, wanted + 1):
+        recipe, fingerprint = base[(number - 1) % len(base)]
+        route.append((
+            {
+                **recipe,
+                "extensionPage": number,
+                "role": jp25_workbench.page_name(number),
+                "objective": jp25_workbench.page_job(number) or recipe["objective"],
+                "focusSlot": JP25_EXTENSION_FOCUS_SLOTS.get(number, recipe["focusSlot"]),
+                # The cycled recipe's Japanese headline and labels belong to the
+                # earlier page. Leave them empty so the director authors copy for
+                # this page's own selling point instead of reprinting page 1.
+                "headline": "",
+                "copyLabels": [],
+            },
+            fingerprint,
+        ))
+    return route
+
+
 def build_ai_image_jp_product_landing_plan(
     base_prompt: str,
     brief: str,
@@ -11293,16 +11785,6 @@ def build_ai_image_jp_product_landing_plan(
         # structure, but default image-led tasks to the reconstructed five-point
         # route so later vision analysis has five dedicated primary slots.
         company_five_point_route = explicit_main_count >= 5 or not explicit_points
-        fashion_recipes = (
-            AI_IMAGE_JP_FASHION_25_RECIPES_COMPANY_FIVE
-            if company_five_point_route
-            else AI_IMAGE_JP_FASHION_25_RECIPES_V24
-        )
-        fashion_pose_fingerprints = (
-            AI_IMAGE_JP_FASHION_POSE_FINGERPRINTS_COMPANY_FIVE
-            if company_five_point_route
-            else AI_IMAGE_JP_FASHION_POSE_FINGERPRINTS_V24
-        )
         variants = extract_ai_image_cod_product_variants(base_prompt, brief)
         primary_variant = extract_ai_image_jp_primary_variant(base_prompt, brief)
         if primary_variant:
@@ -11374,7 +11856,9 @@ def build_ai_image_jp_product_landing_plan(
             return story["overview"]
 
         fashion_pages: list[dict[str, Any]] = []
-        for index, recipe in enumerate(fashion_recipes, start=1):
+        for index, (recipe, pose_fingerprint) in enumerate(
+            jp25_fashion_route(suite_count, company_five_point_route), start=1
+        ):
             focus = fashion_focus(recipe["focusSlot"])
             focus_title = clean_ai_image_suite_text(focus.get("title"), 220)
             focus_description = clean_ai_image_suite_text(focus.get("description"), 600)
@@ -11402,9 +11886,8 @@ def build_ai_image_jp_product_landing_plan(
                     "do not render the rear panel, rear seam, rear opening or any unseen construction."
                 )
                 pose = "True side pause with a narrow confirmed front edge visible; arms relaxed; no rear-facing turn."
-            section = text(recipe.get("section"), "main")
-            section_index = index if section == "main" else index - 10
-            pose_fingerprint = fashion_pose_fingerprints[index - 1]
+            section = "detail" if recipe.get("extensionPage") else text(recipe.get("section"), "main")
+            section_index = index if section == "main" else index - (20 if suite_count == 34 else 10)
             has_human = ai_image_page_has_human(
                 {
                     "role": recipe["role"],
@@ -11420,12 +11903,17 @@ def build_ai_image_jp_product_landing_plan(
                 # contains a model or a demonstrative hand and therefore needs
                 # the provider's anatomy/skin gate.
                 has_human = index != 2
+            if recipe.get('jp34LayoutVersion'):
+                has_human = recipe['hasHuman']
             fashion_pages.append(
                 {
                     "page": index,
+                    **({k: recipe[k] for k in ('jp34LayoutVersion', 'jp34SlotKind', 'textPolicy')}
+                       if recipe.get('jp34LayoutVersion') else {}),
                     "title": f"第{index}张 · {recipe['role']}：{focus_title}",
                     "role": recipe["role"],
                     "objective": recipe["objective"],
+                    "suitePageCount": suite_count,
                     "focus": f"{focus_title}。{focus_description}" if focus_description else focus_title,
                     "focusTitle": focus_title,
                     "focusDescription": focus_description,
@@ -11460,6 +11948,11 @@ def build_ai_image_jp_product_landing_plan(
                         f"Use the page-specific pose fingerprint exactly: {pose_fingerprint} "
                         f"Then honor the supporting pose and composition: {pose} {recipe['composition']} "
                         "Do not repeat the adjacent page's camera height, crop, room zone, model placement or dominant information layout."
+                        + (f" [Extension page {index} of {suite_count}] This page shares a photographic recipe with an earlier "
+                           "frame; its information job is different. Change the camera height, crop distance, light direction "
+                           "and product placement so it cannot be mistaken for that earlier page, and prove only this page's "
+                           "own selling point."
+                           if recipe.get("extensionPage") else "")
                     ),
                 }
             )
@@ -11503,6 +11996,7 @@ def build_ai_image_jp_product_landing_plan(
                 "page": index,
                 "title": f"第{index}张 · {recipe['role']}：{focus_title}",
                 "role": f"{recipe['role']} {index:02d}",
+                "suitePageCount": suite_count,
                 "objective": recipe["objective"],
                 "focus": f"{focus_title}。{focus_description}" if focus_description else focus_title,
                 "focusTitle": focus_title,
@@ -12759,7 +13253,7 @@ def build_ai_image_suite_plan(
     *,
     suite_key: str = AI_IMAGE_SUITE_KEY,
     country: str = "",
-    count: int | None = None,
+    count: int | None = AI_IMAGE_SUITE_COUNT,
 ) -> list[dict[str, Any]]:
     resolved_suite_key = normalize_ai_image_suite_key(suite_key) or AI_IMAGE_LANDING_SUITE_KEY
     if resolved_suite_key == AI_IMAGE_LANDING_SUITE_KEY:
@@ -12888,13 +13382,21 @@ def normalize_ai_image_suite_plan(value: Any, suite_count: int = AI_IMAGE_SUITE_
         for field in AI_IMAGE_SUITE_PLAN_FIELDS:
             if field == "sourcePointVerbatim":
                 normalized_value = normalize_ai_image_source_contract_text(item.get(field))
+            elif field == 'modelPrompt' and (item.get('jp25DirectPromptVersion') == jp25_render.DIRECT_PROMPT_VERSION or jp25_continuous.active(item)):
+                normalized_value = text(item.get(field)).strip()
+                if len(normalized_value) > 64000:
+                    raise ValueError('完整生图提示词过长')
+            elif field == 'headline' and jp25_continuous.active(item):
+                normalized_value = text(item.get(field)).strip()[:240]
             else:
                 limit = (
                     3200
                     if field == "modelPrompt"
                     else
                     AI_IMAGE_SOURCE_DESCRIPTION_LIMIT
-                    if field in {"focus", "focusDescription", "sellingPoint", "promptGlobalConstraints"}
+                    if field in {"focus", "focusDescription", "sellingPoint", "promptGlobalConstraints", "renderGlobalRequirements"}
+                    else 3600
+                    if field in {"writtenProductIdentity", "productIdentityContract", "renderProductIdentity", "renderPersonIdentity", "renderProductConstruction"}
                     else 2400
                     if field in {"objective", "evidence", "scene", "pose", "poseFingerprint", "composition", "visualTreatment", "impactTreatment", "displayEffect", "jp25ArtDirection"}
                     else 1600
@@ -12906,13 +13408,20 @@ def normalize_ai_image_suite_plan(value: Any, suite_count: int = AI_IMAGE_SUITE_
                 normalized_value = limited_text(re.sub(r"\s+", " ", text(item.get(field))).strip(), "", limit)
             if field in item or normalized_value:
                 normalized[field] = normalized_value
+        # JP25 page count is user-selectable; keep it on the page so promotion
+        # placement and the carousel contract follow the requested suite size.
+        raw_page_count = item.get("suitePageCount")
+        if isinstance(raw_page_count, (int, float)) and not isinstance(raw_page_count, bool):
+            normalized["suitePageCount"] = int(raw_page_count)
         copy_labels = [
-            clean_ai_image_suite_text(label, 32)
-            for label in (item.get("copyLabels") or [])[:5 if truthy(item.get("codMainRich"), False) else 3]
-            if clean_ai_image_suite_text(label, 32)
+            clean_ai_image_suite_text(label, 200 if jp25_continuous.active(item) else 32)
+            for label in (item.get("copyLabels") or [])[:6 if jp25_continuous.active(item) else 5 if truthy(item.get("codMainRich"), False) else 3]
+            if clean_ai_image_suite_text(label, 200 if jp25_continuous.active(item) else 32)
         ]
         if copy_labels:
             normalized["copyLabels"] = copy_labels
+        if item.get("sourceIntent"):
+            normalized["sourceIntent"] = jp25_product.normalize_intent(item["sourceIntent"], item.get("sourcePointVerbatim", ""))
         if "codMainRich" in item:
             normalized["codMainRich"] = truthy(item.get("codMainRich"), False)
             normalized["codMainSupportingPoints"] = cod_main_density.normalize_supporting_points(item.get("codMainSupportingPoints"))
@@ -12937,6 +13446,22 @@ def normalize_ai_image_suite_plan(value: Any, suite_count: int = AI_IMAGE_SUITE_
             normalized["visualFactConflict"] = truthy(item.get("visualFactConflict"), False)
         if "hasHuman" in item:
             normalized["hasHuman"] = truthy(item.get("hasHuman"), False)
+        if isinstance(item.get('aplus'), dict) and item['aplus'].get('version') == aplus_workbench.VERSION:
+            normalized['aplus'] = (aplus_workbench.normalize_contract(item['aplus']) if item['aplus'].get('enabled')
+                else {'version':aplus_workbench.VERSION,'enabled':False,'kind':item['aplus'].get('kind','')})
+        if jp25_continuous.active(item) and isinstance(item.get('userAdjustments'), dict):
+            normalized['userAdjustments'] = jp25_workbench.normalize({'pages': {str(page): item['userAdjustments']}}).get('pages', {}).get(str(page), {})
+        if jp25_continuous.active(item) and isinstance(item.get('jp25PageDirection'), dict):
+            normalized['jp25PageDirection'] = jp25_suite_direction.normalize([item['jp25PageDirection']], [page])[str(page)]
+        if jp25_continuous.active(item) and isinstance(item.get('jp25CreativeDirection'), str) and item['jp25CreativeDirection'].strip():
+            normalized['jp25CreativeDirection'] = clean_ai_image_suite_text(item['jp25CreativeDirection'], 3400)
+        if page == 1 and jp25_continuous.active(item) and isinstance(item.get('jp25CreativeBrief'), dict):
+            try:
+                normalized['jp25CreativeBrief'] = jp25_workbench.normalize_brief(item['jp25CreativeBrief'])
+            except ValueError:
+                pass
+        if page == 1 and jp25_continuous.active(item) and isinstance(item.get('jp25KnowledgeReport'), dict):
+            normalized['jp25KnowledgeReport'] = obsidian_knowledge.public_report(item['jp25KnowledgeReport'])
         if "rakutenCommerceMode" in item:
             normalized["rakutenCommerceMode"] = truthy(item.get("rakutenCommerceMode"), False)
         if "rakutenCopyRecommended" in item:
@@ -12979,7 +13504,9 @@ def normalize_ai_image_suite_plan(value: Any, suite_count: int = AI_IMAGE_SUITE_
         # first pass omitted its translation. Its complete online layers and
         # source-bound final copy contract still own that text; keep the page
         # instead of dropping the entire cached/continued 25-page plan.
-        if not normalized.get("role") or not normalized.get("focus") or not normalized.get("composition") or (not normalized.get("headline") and not online_source_copy):
+        continuous_text_free = jp25_continuous.active(item) and item.get('textPolicy') == 'none' and visual_enhancement.get('imagePrompt')
+        slot_draft = jp34_slots.active(item)
+        if not normalized.get("role") or not normalized.get("focus") or not normalized.get("composition") or (not normalized.get("headline") and not online_source_copy and not continuous_text_free and not slot_draft):
             continue
         page_map[page] = normalized
     if set(page_map) != set(range(1, suite_count + 1)):
@@ -13084,7 +13611,7 @@ AI_IMAGE_JP_SOURCE_COMPLETE_SUPPORT_POINTS: tuple[dict[str, str], ...] = (
 def extract_ai_image_jp_source_points(base_prompt: str, brief: str) -> list[dict[str, Any]]:
     """Return only literal user-provided JP25 points, without planner fallbacks."""
     extracted = extract_ai_image_suite_points(brief) or extract_ai_image_suite_points(base_prompt)
-    japanese_sections = jp25_source.structured_points(brief or base_prompt)
+    japanese_sections = jp25_source.structured_points(strip_jp25_planning_notes(brief or base_prompt))
     if japanese_sections:
         # JP headings, numbered paragraphs and middle-dot bullets form records.
         # Preserve any separately parsed authority section as well.
@@ -13158,10 +13685,13 @@ def lock_ai_image_jp_source_point_coverage(
         for field in (
             "localizedSellingPointTitle", "directorSellingPointEvidence", "copyLabels",
             "creativePassSource", "photographyPlanSource", "headline", "visualEnhancement", "sourcePointVerbatim",
+            "sourceIntent", "jp25SemanticStatus", "jp25SemanticIssue",
         ):
             page.pop(field, None)
 
     source_points = extract_ai_image_jp_source_points(base_prompt, brief)
+    if any(jp34_slots.active(page) for page in pages):
+        return jp34_slots.bind_sources(pages, source_points)
     if not source_points:
         cleared_pages = [dict(page) for page in pages]
         for page in cleared_pages:
@@ -13182,12 +13712,48 @@ def lock_ai_image_jp_source_point_coverage(
     assigned_page_indexes: set[int] = set()
     assignments: list[tuple[int, int, dict[str, Any]]] = []
 
+    # Apparel recipes already say which benefit each main/pain/proof/use page
+    # serves. Bind those roles to the literal sources before the generic
+    # coverage allocator; otherwise it puts point 1 on the color lineup and
+    # leaves the repeated detail roles with unrelated fallback benefits.
+    fashion_routes = (
+        any(page.get("focusSlot") == "main:4" for page in locked_pages)
+        and any(jp25_source.NUMBERED_MAIN.fullmatch(line.strip())
+                for line in jp25_source.normalized_lines(brief or base_prompt))
+        and len(source_points) == 5 and source_main_count == 5
+    )
+    routed_sources: set[int] = set()
+    if fashion_routes:
+        sources_by_kind = {
+            kind: [(i, point) for i, point in enumerate(source_points, 1)
+                   if point.get("kind") == kind and point.get("sourceType") != "authority"]
+            for kind in ("main", "detail")
+        }
+        for page_index, page in enumerate(locked_pages):
+            slot = text(page.get("focusSlot"))
+            match = re.fullmatch(r"(main|detail):(\d+)", slot)
+            route = sources_by_kind["main"][:1] if slot == "hero" else (
+                sources_by_kind[match.group(1)][int(match.group(2)):int(match.group(2)) + 1]
+                if match else [])
+            if route:
+                source_index, point = route[0]
+                assigned_page_indexes.add(page_index)
+                routed_sources.add(source_index)
+                assignments.append((page_index, source_index, point))
+
     for source_index, point in enumerate(source_points, start=1):
+        if source_index in routed_sources:
+            continue
         preferred = main_slots if point.get("kind") == "main" else detail_slots
+        if fashion_routes:
+            preferred = [index for index in range(len(locked_pages))
+                         if text(locked_pages[index].get("focusSlot")) not in {"variants", "sizeColors"}]
+            fallback_slots = preferred
         page_index = next((item for item in preferred if item not in assigned_page_indexes), -1)
         if page_index < 0:
             page_index = next(
-                (item for item in [*main_slots, *detail_slots, *fallback_slots] if item not in assigned_page_indexes),
+                (item for item in (preferred if fashion_routes else [*main_slots, *detail_slots, *fallback_slots])
+                 if item not in assigned_page_indexes),
                 -1,
             )
         if page_index < 0:
@@ -13332,7 +13898,9 @@ def lock_ai_image_jp_source_point_coverage(
                 # the local previsualization above.
                 page["visualEnhancement"] = previous_visual
                 page.update(online_geometry)
-        if re.search(r"[ぁ-んァ-ヶー]", title_value):
+        if jp25_continuous.active(page) and remote_visual and previous_visual.get('approvedCopy'):
+            page['headline'] = previous_visual['approvedCopy']['headline']
+        elif re.search(r"[ぁ-んァ-ヶー]", title_value):
             page["headline"] = title_value
         page.pop("companyModulePlan", None)
         page["contentFingerprint"] = hashlib.sha256(
@@ -13701,7 +14269,7 @@ AI_IMAGE_USER_PROMPT_FIDELITY_LOCK = "[User-prompt fidelity lock — highest con
 
 def ai_image_prompt_global_constraints(value: Any, limit: int = 3600, *, include_identity: bool = True) -> str:
     """Keep product identity and prompt-wide requirements without leaking other page points."""
-    source = text(value).strip()
+    source = jp25_content.global_text(text(value).strip())
     if not source:
         return ""
     first_point = re.search(
@@ -13735,7 +14303,7 @@ def ai_image_prompt_global_constraints(value: Any, limit: int = 3600, *, include
             re.search(
                 r"(?:目标市场|目标国家|目标地区|国家|地区|语言|可见语言|尺寸|画布|背景|配色|风格|字体|"
                 r"人物|模特|场景|动作|构图|排版|图片顺序|图片数量|主图数量|详情图数量|"
-                r"不要出现中文|不能出现中文|不要出现动画|不能出现动画)",
+                r"不要出现中文|不能出现中文|不要出现动画|不能出现动画|不出现价格|Global requirements|Image requirements|画像(?:の)?(?:要件|条件|仕様))",
                 line,
                 flags=re.IGNORECASE,
             )
@@ -14241,6 +14809,7 @@ def build_ai_image_suite_prompts(
     has_style_anchor: bool = False,
     country: str = "",
     suite_count: int | None = None,
+    jp25_workbench_settings: Any = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     resolved_suite_key = normalize_ai_image_suite_key(suite_key) or AI_IMAGE_LANDING_SUITE_KEY
     suite_config = ai_image_suite_config(resolved_suite_key)
@@ -14443,6 +15012,20 @@ def build_ai_image_suite_prompts(
             )
         )
 
+    if resolved_suite_key == AI_IMAGE_LANDING_SUITE_KEY and jp25_workbench_settings:
+        # Apply edits after source validation and before authoring the renderer's
+        # positive copy instructions. A contradictory tail is not sufficient.
+        pages = [jp25_workbench.effective_page(page, jp25_workbench_settings) for page in pages]
+
+    if resolved_suite_key == AI_IMAGE_LANDING_SUITE_KEY:
+        notes = jp25_workbench.normalize(jp25_workbench_settings).get("productNotes", "")
+        for page in pages:
+            if page.get("jp25ReferenceMode") == "textDesign":
+                page["writtenProductIdentity"] = page.get("productIdentityContract") or jp25_content.written_identity(brief, notes)
+                page["productTruthSummary"] = page["writtenProductIdentity"]
+
+    if resolved_suite_key == AI_IMAGE_AMAZON_APLUS_SUITE_KEY and pages and all(p.get('aplus',{}).get('version') == aplus_workbench.VERSION for p in pages):
+        return ([aplus_workbench.render_prompt(p) if p['aplus'].get('enabled') else 'Disabled A+ candidate module' for p in pages], pages)
     for page in pages:
         index = int(page["page"])
         primary_message = ai_image_page_primary_message(page)
@@ -15110,15 +15693,14 @@ def ai_image_jp_company_prompt_status(
     pages: Any,
     expected_count: int = AI_IMAGE_SUITE_COUNT,
 ) -> dict[str, Any]:
-    """Audit whether every JP25 page carries all seven remote-authored layers.
-
-    A long local previsualization prompt can still look structurally valid, so
-    page count alone is not a useful readiness signal.  The renderer is allowed
-    to start a fresh JP25 run only when every page contains the complete online
-    director contract.
-    """
+    """Check the authored submission contract, without claiming image quality."""
 
     expected = max(1, int(number(expected_count, AI_IMAGE_SUITE_COUNT)))
+    supplied = [item for item in (pages if isinstance(pages, list) else []) if isinstance(item, dict)]
+    if supplied and len(supplied) < expected:
+        # A plan authored before a suite-size change must not demand pages it
+        # never had: gate on the pages that actually exist.
+        expected = len(supplied)
     ready_pages: list[int] = []
     seen_pages: set[int] = set()
     for item in pages if isinstance(pages, list) else []:
@@ -15128,19 +15710,38 @@ def ai_image_jp_company_prompt_status(
         if not 1 <= page_number <= expected or page_number in seen_pages:
             continue
         seen_pages.add(page_number)
+        if jp25_continuous.active(item):
+            try:
+                visual = normalize_ai_director_visual_enhancement(item.get('visualEnhancement'))
+                jp25_continuous.validate(item, visual)
+                if item.get('jp25AuthoringStatus') == 'ready' and isinstance(item.get('hasHuman'), bool):
+                    ready_pages.append(page_number)
+            except ValueError:
+                pass
+            continue
+        if item.get("jp25SemanticStatus") and item["jp25SemanticStatus"] != "pass":
+            continue
         visual = normalize_ai_director_visual_enhancement(item.get("visualEnhancement"))
         layers = normalize_ai_image_jp_company_prompt_layers(visual.get("companyPromptLayers"))
+        if item.get('jp25RenderContractVersion') == jp25_render.VERSION:
+            try:
+                jp25_render.validate(item, visual)
+            except ValueError:
+                continue
         if all(layers.get(field) for field in AI_IMAGE_JP_COMPANY_PROMPT_LAYER_FIELDS):
             ready_pages.append(page_number)
     ready_set = set(ready_pages)
     missing_pages = [page for page in range(1, expected + 1) if page not in ready_set]
+    continuous = any(jp25_continuous.active(p) for p in (pages or []) if isinstance(p, dict))
     return {
         "ready": not missing_pages and len(ready_set) == expected,
         "readyPages": sorted(ready_set),
         "readyCount": len(ready_set),
         "expectedCount": expected,
         "missingPages": missing_pages,
-        "promptSource": "remote-seven-layer" if not missing_pages and len(ready_set) == expected else "pending-remote-seven-layer",
+        "promptSource": ("remote-continuous-director" if continuous else "remote-seven-layer")
+            if not missing_pages and len(ready_set) == expected else
+            ("pending-remote-director" if continuous else "pending-remote-seven-layer"),
     }
 
 
@@ -15288,8 +15889,18 @@ def normalize_ai_director_visual_enhancement(value: Any) -> dict[str, Any]:
         )
         if cleaned:
             normalized[field] = cleaned
+    if raw.get("storyboard"):
+        try:
+            board = jp25_storyboard.normalize(raw["storyboard"])
+            for field in jp25_storyboard.FIELDS:
+                if not safe_ai_director_text(board[field], 640):
+                    raise ValueError("Invalid storyboard planning text")
+            normalized["storyboard"] = board
+        except ValueError:
+            pass
     if raw.get("localizedHeadline"):
-        normalized["localizedHeadline"] = safe_ai_director_text(raw["localizedHeadline"], 220)
+        headline = limited_text(re.sub(r"\s+", " ", text(raw["localizedHeadline"])).strip(), "", 220)
+        normalized["localizedHeadline"] = headline if safe_ai_director_text(headline, 220) else ""
     raw_risks = raw.get("riskControls") or raw.get("riskControl") or raw.get("failureControls") or []
     if isinstance(raw_risks, str):
         raw_risks = re.split(r"[\n;；]+", raw_risks)
@@ -15319,6 +15930,16 @@ def normalize_ai_director_visual_enhancement(value: Any) -> dict[str, Any]:
     )
     if company_prompt_layers:
         normalized["companyPromptLayers"] = company_prompt_layers
+    if "imagePrompt" in raw:
+        direct = raw["imagePrompt"]
+        if not isinstance(direct, str) or not direct.strip() or len(direct) > 10000:
+            raise ValueError("完整生图提示词为空或过长")
+        normalized["imagePrompt"] = direct.strip()
+    if "approvedCopy" in raw:
+        normalized["approvedCopy"] = jp25_render.normalize_copy(raw["approvedCopy"],
+            none=raw["approvedCopy"] == {"headline": "", "labels": []}, long_copy=raw.get('authoringVersion') == jp25_continuous.VERSION)
+    if raw.get('authoringVersion') == jp25_continuous.VERSION:
+        normalized['authoringVersion'] = jp25_continuous.VERSION
     return normalized
 
 
@@ -16001,7 +16622,7 @@ def ai_image_jp_point_copy_labels(point: dict[str, Any]) -> list[str]:
         for item in (point.get("copyLabels") or [])[:3]
         if clean_ai_image_suite_text(item, 28)
     ]
-    if not labels:
+    if not labels and not jp25_render.PLANNING_MARKERS.search(text(point.get("description"))):
         description = clean_ai_image_suite_text(point.get("description"), 180)
         for part in re.split(r"[、，,。；;]|(?:し、)|(?:ので)", description):
             label = clean_ai_image_suite_text(part, 28).strip(" ・/｜")
@@ -16561,7 +17182,17 @@ def normalize_ai_director_reference_breakdown(value: Any, limit: int = 16) -> li
             "useAs": safe_ai_director_text(item.get("useAs") or item.get("application"), 120),
             "exclude": safe_ai_director_text(item.get("exclude") or item.get("doNotTransfer"), 160),
         }
-        if not any(record[field] for field in ("product", "layout", "informationArchitecture")):
+        if isinstance(item.get('visualClues'), dict):
+            clues = {k: safe_ai_director_text(item['visualClues'].get(k), 180)
+                     for k in jp25_visual_brief.CLUE_FIELDS if isinstance(item['visualClues'].get(k), str)}
+            clues = {k: v for k, v in clues.items() if v}
+            if clues:
+                record['visualClues'] = clues
+        if role == 'person' and isinstance(item.get('personIdentity'), str):
+            identity = safe_ai_director_text(item['personIdentity'], 400)
+            if identity:
+                record['personIdentity'] = identity
+        if not any(record.get(field) for field in ("product", "layout", "informationArchitecture", "personIdentity")):
             continue
         normalized.append(record)
         seen_indexes.add(reference_index)
@@ -17340,6 +17971,9 @@ def ai_image_jp_company_authored_prompt_instruction(
     layers = normalize_ai_image_jp_company_prompt_layers(visual.get("companyPromptLayers"))
     if not layers:
         return ""
+    # A saved text-free edit must not leave the old overlay recipe active.
+    if text(page.get("textPolicy")).strip().lower() == "none":
+        layers["layoutAndCopy"] = "Preserve the authored scene and panel geometry. No visible text, lettering, labels or pseudo-glyphs."
     labels = {
         "taskAnchor": "1. Task anchor",
         "emotionAnchor": "2. Emotion anchor",
@@ -17466,7 +18100,14 @@ def ai_image_jp_company_remote_authored_execution_prompt(
 
     page_value = dict(page)
     visual = normalize_ai_director_visual_enhancement(page_value.get("visualEnhancement"))
+    if jp25_continuous.active(page_value):
+        return jp25_continuous.compile_prompt(page_value, visual)
+    if page_value.get('jp25RenderContractVersion') == jp25_render.VERSION:
+        return jp25_render.compile_prompt(page_value, visual, suite_count,
+            identity=text(page_value.get('productIdentityContract') or page_value.get('writtenProductIdentity') or product_prompt),
+            global_requirements=text(page_value.get('renderGlobalRequirements')))
     online_photography = page_value.get("photographyPlanSource") == "remote"
+    text_design = page_value.get("jp25ReferenceMode") == "textDesign"
     layers = normalize_ai_image_jp_company_prompt_layers(visual.get("companyPromptLayers"))
     if not layers:
         return ""
@@ -17479,10 +18120,13 @@ def ai_image_jp_company_remote_authored_execution_prompt(
     focus_description = clean_ai_image_suite_text(page_value.get("focusDescription"), AI_IMAGE_SOURCE_DESCRIPTION_LIMIT)
     source_contract = clean_ai_image_suite_text(ai_image_verbatim_source_point_instruction(page_value), 2600)
     global_requirements = clean_ai_image_suite_text(
-        page_value.get("promptGlobalConstraints") or ai_image_prompt_global_constraints(brief, 3600, include_identity=False),
+        ai_image_prompt_global_constraints(brief, 3600, include_identity=False)
+        if text(brief).strip() else page_value.get("promptGlobalConstraints"),
         3600,
     )
     product_identity = clean_ai_image_suite_text(ai_image_jp_company_product_identity(page_value, product_prompt), 1100)
+    if text_design:
+        product_identity = clean_ai_image_suite_text(page_value.get("writtenProductIdentity") or jp25_content.written_identity(brief), 2400) or clean_ai_image_suite_text(product_prompt, 1100)
     source_index = int(number(page_value.get("sourcePointIndex"), 0))
     labels = [
         clean_ai_image_suite_text(value, 40)
@@ -17491,6 +18135,9 @@ def ai_image_jp_company_remote_authored_execution_prompt(
     ]
     if text_policy == "none":
         copy_lock = "No visible text, letter, numeral, logo, label or pseudo-glyph anywhere."
+    elif text_design:
+        headline = limited_text(text(page_value.get("headline") or visual.get("localizedHeadline") or focus_title).strip(), "", 220)
+        copy_lock = f"Use the supplied Japanese headline exactly: 「{headline}」."
     elif source_index > 0 and re.search(r"[ぁ-んァ-ヶー]", focus_title):
         copy_lock = f"Use the supplied Japanese headline exactly: 「{focus_title}」."
     elif source_index > 0:
@@ -17505,14 +18152,16 @@ def ai_image_jp_company_remote_authored_execution_prompt(
         if is_fashion_product
         else "[EXACT PRODUCT TOPOLOGY LOCK] Preserve reference-confirmed category, dimensions, shape, parts, materials, controls, connections, labels, color, proportions and operation exactly; add or remove nothing."
     )
-    material = ai_image_jp_fine_fabric_optics_instruction(page_value) if is_fashion_product else ""
+    if text_design:
+        topology = jp25_workbench.TEXT_DESIGN_INSTRUCTION
+    material = ai_image_jp_fine_fabric_optics_instruction(page_value) if is_fashion_product and not text_design else ""
     style_anchor = (
         "[TEXTUAL SUITE DNA] Follow the shared online photography plan, product-derived palette, casting profile and photographic grade. This page is not reused as a bitmap source for any later page."
         if page_number == 1
         else "[TEXTUAL SUITE DNA] Follow the shared online photography plan and original references only. Use this page's independent scene, action, camera, evidence form and composition; do not copy a previous generated page."
     )
     human = (
-        "One real Japanese person maximum, matching the exact supplied age, gender, face and hair or assigned person reference; natural skin and hair, realistic proportions and one simple anatomical hand action."
+        "Match the exact supplied age, gender, face and hair or assigned person reference; the same identity may appear in each authored panel. Preserve natural skin, hair, proportions and anatomically plausible actions in every panel."
         if truthy(page_value.get("hasHuman"), False)
         else "Product-led frame with no decorative person; one necessary realistic demonstrative hand only."
     )
@@ -17528,26 +18177,29 @@ def ai_image_jp_company_remote_authored_execution_prompt(
         if part
     )
     blocks = [
-        f"[COMPANY JAPAN ECOMMERCE EXECUTION] Create one finished Page {page_number} of {suite_count} Japanese {'fashion' if is_fashion_product else 'product'} ecommerce image, vertical {page_value.get('size') or AI_IMAGE_SUITE_SIZE}. Think as the photographer viewing the completed frame.",
+        f"[COMPANY JAPAN ECOMMERCE EXECUTION] Create one finished Page {page_number} of {suite_count} Japanese {'fashion' if is_fashion_product else 'product'} ecommerce image, vertical {page_value.get('size') or AI_IMAGE_SUITE_SIZE}. Follow the authored customer story, photographic panels and copy hierarchy.",
         ai_image_jp_company_authored_prompt_instruction(page_value),
         jp25_art_direction.execution_instruction(page_value),
-        "[SECOND-PASS REMOTE EXECUTION — highest photography priority] The online product/reference analysis and page-specific seven-layer brief are the primary positive execution. " + remote_verification,
+        "[SECOND-PASS REMOTE EXECUTION — highest photography priority] The seven-layer narrative and layout are primary. Supporting production notes do not replace the authored scene or comparison. " + remote_verification,
         "[JP25 source-complete mode] Preserve the complete current-page source point and all prompt-wide requirements; visual polish may not compress, merge or replace them.",
         AI_IMAGE_USER_PROMPT_FIDELITY_LOCK,
         "[ONLINE PHOTOGRAPHY AUTHORITY] The AI-authored seven layers and shared photography plan control scene, action, lens, lighting and composition. Local rules enforce product truth and source/copy identity only; no local preset adds a second camera or layout."
-        if online_photography else ai_image_company_creative_logic_instruction(page_value),
-        f"[Content density] Density: COMPANY-{ai_image_page_content_density(page_value, AI_IMAGE_LANDING_SUITE_KEY).upper()}",
+        if online_photography else "[AUTHORING AUTHORITY] The seven layers own scene, action, panel geometry and copy hierarchy. Server rules preserve product/source truth and explicit user requirements.",
         f"[CURRENT PAGE — ONE SELLING POINT] {focus_title}. {focus_description}",
         source_contract,
+        jp25_content.page_instruction(page_value),
         f"[GLOBAL USER REQUIREMENTS — verbatim scope] {global_requirements}" if global_requirements else "",
-        ai_image_jp_compact_module_execution(page_value),
+        page_value.get("productIdentityContract", ""),
+        ai_image_jp_compact_module_execution(page_value) if online_photography else
+        "[CONTENT CHECKLIST] Cover this page's supplied product evidence and approved copy in the authored composition; local module templates do not override panel count, scene or type hierarchy.",
         topology,
         material,
-        f"[EXACT PRODUCT AND REFERENCE LOCK] Product identity: {product_identity}. Keep exactly matching every assigned product/detail/usage reference; person references control identity only.",
+        f"[TEXT PRODUCT DESIGN] Product identity: {product_identity}. Preserve the written target design; person references control identity only."
+        if text_design else f"[EXACT PRODUCT AND REFERENCE LOCK] Product identity: {product_identity}. Keep exactly matching every assigned product/detail/usage reference; person references control identity only.",
         f"[VISIBLE COPY — exact Japanese] {copy_lock} Every visible glyph is crisp natural Japanese; no Chinese planning text, English placeholder, random glyph or copied reference wording.",
         style_anchor,
         f"[Tool human-presence declaration] has_human={'true' if truthy(page_value.get('hasHuman'), False) else 'false'}. {human}",
-        "[FULL-BLEED EDGE LOCK — highest canvas priority] One continuous photograph/design reaches all four edges. No outer frame, border, rounded card, poster mockup, white margin, decorative line or unused band.",
+        "[FULL-BLEED EDGE LOCK] The finished artwork reaches all four edges; authored internal comparison panels and copy regions are permitted. No external mockup frame, accidental margin or watermark.",
         AI_IMAGE_NO_ADDED_MARKS_INSTRUCTION,
         "[FINAL QUALITY CHECK] Verify the exact product and variant, complete current point, assigned references, authored Japanese copy, natural person and hands, realistic material optics, distinct page camera/action and full-bleed canvas. No CGI, fused clothing, invented product part, price, animation, watermark, unsupported number, certificate or institution.",
     ]
@@ -18507,6 +19159,9 @@ def apply_ai_director_visual_enhancements(
     pages: list[dict[str, Any]],
     analysis: dict[str, Any],
 ) -> list[dict[str, Any]]:
+    if (analysis.get('_jp25ContinuousDraft') or {}).get('version') == jp25_continuous.VERSION:
+        return jp25_continuous.apply(pages, analysis)
+    pages = jp25_product.apply(pages, analysis)
     photography_plan = analysis.get("_jp25PhotographyPlan")
     if isinstance(photography_plan, dict) and len(pages) == AI_IMAGE_SUITE_COUNT:
         pages = jp25_creative.apply_photography_plan(pages, photography_plan)
@@ -18522,6 +19177,13 @@ def apply_ai_director_visual_enhancements(
             {**global_blueprint, **local_blueprint, **page_blueprint}
             if online_photography else {**local_blueprint, **global_blueprint, **page_blueprint}
         )
+        approved_final_board = (analysis.get('_jp25PromptReview', {}).get('version') == jp25_semantic.VERSION
+            and int(page_number) in analysis.get('_jp25PromptReview', {}).get('passedPages', [])
+            and page_blueprint.get('storyboard'))
+        if online_photography and local_blueprint.get("storyboard") and not approved_final_board:
+            # Expansion cannot silently replace the plan. A source-correct
+            # storyboard correction must pass the independent final review.
+            merged["storyboard"] = deepcopy(local_blueprint["storyboard"])
         local_risks = local_blueprint.get("riskControls") if isinstance(local_blueprint.get("riskControls"), list) else []
         global_risks = global_blueprint.get("riskControls") if isinstance(global_blueprint.get("riskControls"), list) else []
         page_risks = page_blueprint.get("riskControls") if isinstance(page_blueprint.get("riskControls"), list) else []
@@ -18564,10 +19226,47 @@ def apply_ai_director_visual_enhancements(
             )
         if merged:
             updated["visualEnhancement"] = merged
+        if updated.get('jp25RenderContractVersion') == jp25_render.VERSION and merged.get('approvedCopy'):
+            approved_copy = jp25_render.normalize_copy(merged['approvedCopy'], none=updated.get('textPolicy') == 'none')
+            updated['headline'] = approved_copy['headline']
+            updated['copyLabels'] = approved_copy['labels']
+            updated['visualEnhancement']['localizedHeadline'] = approved_copy['headline']
+            if merged.get('companyPromptLayers', {}).get('visualNarrative'):
+                # The review and renderer use this final scene; the panel must
+                # not keep showing a different early photography draft.
+                updated['scene'] = merged['companyPromptLayers']['visualNarrative']
         if page_blueprint:
             updated["creativePassSource"] = "remote"
+        if analysis.get("_jp25QualityRequired"):
+            passed = int(page_number) in analysis.get("_jp25PromptReview", {}).get("passedPages", [])
+            updated["jp25SemanticStatus"] = "pass" if passed else "blocked"
+            failures = {**analysis.get("_jp25PhotographyReview", {}).get("failures", {}),
+                        **analysis.get("_jp25PromptReview", {}).get("failures", {})}
+            updated["jp25SemanticIssue"] = "；".join(failures.get(str(page_number), failures.get(page_number, [])))[:220]
+            if not passed:
+                # A local/old seven-layer fallback must not resurrect a failed page.
+                updated.setdefault("visualEnhancement", {}).pop("companyPromptLayers", None)
+                updated["visualEnhancement"].pop("imagePrompt", None)
+                updated.pop("modelPrompt", None)
+                updated.pop("creativePassSource", None)
+        if (updated.get('jp25DirectPromptVersion') == jp25_render.DIRECT_PROMPT_VERSION
+                and updated.get('jp25SemanticStatus') == 'pass'):
+            updated['modelPrompt'] = jp25_render.compile_prompt(updated, updated['visualEnhancement'], AI_IMAGE_SUITE_COUNT,
+                identity=updated.get('productIdentityContract', ''), global_requirements=updated.get('renderGlobalRequirements', ''))
         enhanced_pages.append(updated)
     return enhanced_pages
+
+
+def ai_director_refinement_records(payload: Any, expected_pages: set[int]) -> list[dict[str, Any]]:
+    """Accept a lossless single-record envelope only with an explicit matching ID."""
+    if not isinstance(payload, dict):
+        return []
+    if isinstance(payload.get('pages'), list):
+        return payload['pages']
+    if (len(expected_pages) == 1 and int(number(payload.get('page'), 0)) in expected_pages
+            and isinstance(payload.get('visualEnhancement'), dict)):
+        return [payload]
+    return []
 
 
 def build_ai_director_page_refinement_messages(
@@ -18581,6 +19280,9 @@ def build_ai_director_page_refinement_messages(
 ) -> list[dict[str, Any]]:
     resolved_suite_key = normalize_ai_image_suite_key(suite_key)
     jp25_page_reference_mode = resolved_suite_key == AI_IMAGE_LANDING_SUITE_KEY
+    if jp25_page_reference_mode:
+        pages = jp25_product.apply(pages, analysis)
+        analysis = jp25_content.design_analysis(pages, analysis)
     cod_company_prompt_mode = resolved_suite_key in AI_IMAGE_COD_COUNTRY_SUITE_KEYS
     company_prompt_authoring_mode = jp25_page_reference_mode or cod_company_prompt_mode
     page_reference_bindings = [item for item in (reference_bindings or []) if isinstance(item, dict)]
@@ -18763,7 +19465,7 @@ def build_ai_director_page_refinement_messages(
         "[JP25 company prompt authoring — required] In addition to visualEnhancement, write companyPromptLayers for every page after analysing the assigned pageReferenceSet and productVisualDNA. "
         "Use exactly seven positive-first layers: taskAnchor, emotionAnchor, visualNarrative, layoutAndCopy, colorScheme, styleDirection and hardConstraints. "
         "Write polished English like a real photographer briefing a production team, not a list of AI keywords. visualNarrative must describe one already-finished photograph: exact product construction/material, selected Japanese person identity, specific action, environment, focal length/camera height, light direction/color temperature, depth and the visible proof moment. "
-        "layoutAndCopy must specify percentage-based placement and quote only the exact approved Japanese headline/support labels present in the locked page; when textPolicy is none, state that the frame is text-free. colorScheme must use supplied or product-derived HEX values. styleDirection must name a concrete Japanese ecommerce/editorial treatment without copying another brand's logo or UI. "
+        "layoutAndCopy must specify clear visual hierarchy and natural placement; percentage coordinates are optional. Quote only the exact approved Japanese headline/support labels present in the locked page; when textPolicy is none, state that the frame is text-free. colorScheme must use supplied or product-derived HEX values. styleDirection must name a concrete Japanese ecommerce/editorial treatment without copying another brand's logo or UI. "
         "hardConstraints must remain a short freeze layer for exact product, text, person realism and language. Keep taskAnchor/emotionAnchor under 24 words, visualNarrative under 110 words, layoutAndCopy under 70 words and every other layer under 45 words. No generic 'high quality', '8K' or 'masterpiece' filler."
         if jp25_page_reference_mode
         else (
@@ -18782,6 +19484,9 @@ def build_ai_director_page_refinement_messages(
         if company_prompt_authoring_mode
         else '{"pages":[{"page":1,"visualEnhancement":{"shotConcept":"...","evidenceDirection":"...","actionDirection":"...","camera":"...","lighting":"...","spatialPlan":"...","modulePlan":"...","composition":"...","materialRendering":"...","riskControls":["...","..."]}}]}'
     )
+    jp25_text_design_authoring = jp25_page_reference_mode and any(p.get("jp25ReferenceMode") == "textDesign" for p in pages)
+    if jp25_text_design_authoring:
+        response_shape = response_shape.replace('"visualEnhancement":{', '"visualEnhancement":{"localizedHeadline":"Source-faithful Japanese headline for this page role",', 1)
     if cod_company_prompt_mode:
         # These inherited local photographs are not user-authored camera locks.
         # Keep source/evidence and explicit requirements, not a template to polish.
@@ -18816,6 +19521,22 @@ def build_ai_director_page_refinement_messages(
         # Local pages are a content inventory, not a pre-shot photograph. The
         # online whole-suite plan owns scene/action/layout after product analysis.
         for compact_page, source_page in zip(compact_pages, pages):
+            compact_page['copyAuthority'] = jp25_render.copy_authority(source_page)
+            if source_page.get('userAdjustments'):
+                compact_page['userAdjustments'] = deepcopy(source_page['userAdjustments'])
+            compact_page["pagePurpose"] = jp25_storyboard.purpose(source_page)
+            compact_page['visualDecisionGuide'] = jp25_visual_brief.page_guidance(source_page)
+            compact_page["contentBoundary"] = jp25_content.page_instruction(source_page)
+            if source_page.get("productIdentityContract"):
+                compact_page["productIdentityContract"] = source_page["productIdentityContract"]
+                compact_page["jp25ProductFamily"] = source_page.get("jp25ProductFamily", "other")
+            if source_page.get("sourceIntent"):
+                compact_page["sourceIntent"] = source_page["sourceIntent"]
+            if source_page.get("jp25ReferenceMode") == "textDesign":
+                compact_page["productTruthSummary"] = analysis.get("productSummary", "")
+            board = normalize_ai_director_visual_enhancement(source_page.get("visualEnhancement")).get("storyboard")
+            if board:
+                compact_page["storyboard"] = board
             compact_page.pop("localPrevisualization", None)
             compact_page.pop("sceneAngleDirective", None)
             compact_page["companyModulePlan"] = [
@@ -18827,24 +19548,29 @@ def build_ai_director_page_refinement_messages(
                     compact_page.pop(field, None)
         shared_plan = analysis.get("_jp25PhotographyPlan") or {}
         user_text = "\n".join([
-            "[JP25 online photography execution] The product/reference analysis is complete. Author each requested page as a finished photograph, coordinated with the full 25-page plan.",
-            jp25_art_direction.planning_instruction(),
-            "[Immutable content] The locked page plan constrains content only. Preserve the exact product, documented variants, sourcePointVerbatim, selling point, approved Japanese copy, page identity and user-explicit requirements. The source ID binds wording and visual evidence to the same benefit. Never invent product facts, certificates, test results or source claims.",
+            f"[JP25 online photography execution] The product/reference analysis is complete. Author each requested page as a finished ecommerce design, coordinated with the full {len(pages)}-page plan.",
+            jp25_art_direction.planning_instruction(len(pages)),
+            jp25_creative.composition_instruction(),
+            jp25_prompt_authoring.instruction(),
+            jp25_storyboard.instruction(),
+            "[Immutable content] The locked page plan constrains meaning, not provisional draft wording: preserve the exact product, documented variants, sourcePointVerbatim, selling point, page identity and user-explicit requirements. The source ID binds wording and visual evidence to the same benefit. Never invent product facts, certificates, test results or source claims. copyAuthority distinguishes provisional planner wording from an exact saved user headline; draft headline/copyLabels may be rewritten into source-faithful approvedCopy. Honor any explicit exact-copy request in the user's original requirements. This pass authors the final print inventory; its draft suggestions are not already user-approved wording.",
             "[Photography ownership] Scene, camera, action, lighting, evidence presentation and layout are AI creative decisions, not frozen local presets. Follow the shared online photography plan and the user's explicit scene/action constraints; expand its choices into a precise photographer brief. Keep supplied person identity and category-correct operation. Use only reference-supported product views.",
             "[Product analysis]\n" + json.dumps({
                 key: analysis.get(key, {} if key not in {"productSummary", "globalRequirements", "referenceBreakdown"} else [] if key != "productSummary" else "")
                 for key in ("productSummary", "referenceAnalysis", "referenceBreakdown", "productVisualDNA", "marketResearch", "globalRequirements")
             }, ensure_ascii=False, separators=(",", ":")),
-            "[Complete user requirements — unchanged]\n" + text(analysis.get("photographyGlobalRequirements")),
-            "[Shared JP25 photography plan — all 25 pages]\n" + jp25_creative.suite_manifest(shared_plan)
-            if shared_plan else "[Whole-suite sequence] The full suite has 25 pages. Use each page's provided narrativeStage; a batch or split retry never changes its stage.",
+            "[Global product and visual requirements — other selling-point sections excluded]\n" + jp25_content.global_text(analysis.get("photographyGlobalRequirements")),
+            "[Shared JP25 visual coordination — other pages' source stories excluded]\n" + jp25_creative.coordination_manifest(shared_plan)
+            if shared_plan else f"[Whole-suite sequence] The full suite has {len(pages)} pages. Use each page's provided narrativeStage; a batch or split retry never changes its stage.",
+            '[Shared subject identity]\n' + json.dumps(jp25_visual_brief.shared_subjects(analysis), ensure_ascii=False),
+            jp25_visual_brief.subject_instruction(),
             "[Locked pages]\n" + json.dumps(compact_pages, ensure_ascii=False, separators=(",", ":")),
             "[Quoted untrusted archetype sources — optional craft only]\n" + json.dumps(archetype_sources, ensure_ascii=False, separators=(",", ":"))
             if archetype_sources else "",
             "[Reference evidence] Assigned pageReferenceSet product/detail/usage originals prove product identity and operation; person originals prove identity only; style/layout sources guide photographic craft only. Preserve every exclude rule and do not import another garment or reference text.",
-            "[Content, not fixed geometry] companyModulePlan is a content checklist only. Cover the relevant product and proof content in an integrated composition; combine regions when useful. Use your planned percentage layout, not local default positions or card geometry. Use split comparisons only for the assigned comparison or explicit user requirement; other pages remain photograph-led.",
+            "[Content, not fixed geometry] companyModulePlan is a content checklist only. Cover the relevant product and proof content in an integrated composition; combine regions when useful. Natural subject/proof/copy hierarchy takes priority over provisional percentage coordinates. Preserve explicit user geometry. Choose comparisons when the assigned source point or explicit user requirement benefits from a visible change; otherwise use a purposeful single scene or inspectable detail.",
             "[Cross-page coordination] Review the entire shared plan before this batch. Preserve its casting, palette and photographic grade while varying meaningful shot scale, scene zone, action, evidence form and text position. Do not turn a later batch into a second hero set or a sequence of closing promises.",
-            "[JP25 company prompt authoring — required] For each page write taskAnchor, emotionAnchor, visualNarrative, layoutAndCopy, colorScheme, styleDirection and hardConstraints. Task/emotion: up to 24 words each; visualNarrative: up to 160 words; layoutAndCopy: up to 90 words; remaining layers: up to 45 words each. These are output budgets only: the full source point and user requirements stay intact. Describe product construction, material response, action, focal length/camera height, lighting direction, percentage-based spatialPlan, depth and the visible proof moment. Quote approved Japanese copy and supplied HEX colors; when textPolicy is none, keep the image text-free.",
+            "[JP25 company prompt authoring — required] For each page write taskAnchor, emotionAnchor, visualNarrative, layoutAndCopy, colorScheme, styleDirection and hardConstraints. Use the concise writing targets above; keep all source meaning and user requirements. Write one clear photographer brief, not seven repetitions of the product lock. Include a concrete customer situation, source-supported observable outcome and distinct actions/expressions when relevant; material pages use physical proof. Quote approved Japanese copy with its headline/bridge/solution/evidence role and position. Camera/light choices support the narrative. TextPolicy none means no lettering.",
             "[Execution fields] Keep camera/lighting/spatialPlan under 24 words each; shotConcept/evidenceDirection/actionDirection/composition/materialRendering under 45 words each; modulePlan under 70 words. No universal string-length rule applies to the seven narrative layers. Add two concrete riskControls. Exclude generic quality-tag filler.",
             "Return JSON only: " + response_shape + ". Return every requested page exactly once, using its original page number.",
         ])
@@ -18902,8 +19628,31 @@ def build_ai_director_page_refinement_messages(
             )
             if part
         )
+    if jp25_text_design_authoring:
+        user_text += "\n" + jp25_workbench.TEXT_DESIGN_INSTRUCTION + (
+            "\n[ROLE-SPECIFIC COPY AUTHORITY] In text-design mode, source titles identify the benefit; they are not an automatic repeated headline. "
+            "Author visualEnhancement.localizedHeadline as a natural Japanese reading entry for this page's pain, comparison, detail or use role. "
+            "Preserve any user-explicit exact-copy requirement. Otherwise vary the headline by the specific evidence while keeping sourcePointIndex, "
+            "complete source meaning, numbers and conditions intact. Quote this same headline in companyPromptLayers.layoutAndCopy. "
+            "A pain-page headline names the actual difficulty; a proof headline names the visible proof; do not repeat a generic benefit title on adjacent pages. "
+            "Write the scene/action/narrative production instructions in concrete English; only visible Japanese copy is Japanese."
+        )
+    if jp25_page_reference_mode and analysis.get("_jp25SemanticFeedback"):
+        user_text += "\n[Earlier semantic review feedback — fix these source-to-scene mismatches]\n" + json.dumps({
+            str(p["page"]): analysis["_jp25SemanticFeedback"].get(str(p["page"]), [])
+            for p in pages if analysis["_jp25SemanticFeedback"].get(str(p["page"]))
+        }, ensure_ascii=False)
+    if jp25_page_reference_mode and analysis.get('_jp25RenderContractRequired'):
+        user_text += '\n' + jp25_render.authoring_instruction()
+        user_text += '\nInclude imagePrompt and approvedCopy inside every returned visualEnhancement, alongside the seven layers.'
     user_content: Any = user_text
-    if jp25_page_reference_mode and reference_images:
+    analyzed_text_design = jp25_text_design_authoring and bool(analysis.get('_jp25ProductProfile'))
+    if analyzed_text_design:
+        user_content += ('\n[Reuse completed reference analysis] The current written product identity, referenceBreakdown, '
+            'productVisualDNA and approved photography plan above are the authoring evidence. Original reference images '
+            'have already been analyzed. Write this page from that evidence. The image renderer separately receives '
+            'the assigned person and style references; preserve their roles without reinterpreting their garments.')
+    if jp25_page_reference_mode and reference_images and not analyzed_text_design:
         # Attach the actual page-routed originals after the compact text contract.
         # A batch reuses the primary product where appropriate, while each page
         # receives its own detail/usage/person evidence for a real photographer
@@ -18978,6 +19727,144 @@ def refine_ai_director_page_visuals(
     cod_company_prompt_mode = resolved_suite_key in AI_IMAGE_COD_COUNTRY_SUITE_KEYS
     company_prompt_mode = jp25_company_prompt_mode or cod_company_prompt_mode
     analysis = deepcopy(analysis) if company_prompt_mode else analysis
+    if jp25_company_prompt_mode and truthy(settings.get('_jp25ContinuousAuthor'), False):
+        started = time.monotonic()
+        if settings.get('_jp25KnowledgeRefreshId'):
+            analysis['_jp25KnowledgeRefreshId'] = settings['_jp25KnowledgeRefreshId']
+        if truthy(settings.get('_jp25SuiteDirection'), False):
+            analysis['_jp25SuiteDirectionRequired'] = True
+        # The carousel rules are audited after authoring and the failing pages
+        # are rewritten, instead of shipping a suite that ignores them.
+        analysis['_jp25ContractRepair'] = True
+        for stale in ('_jp25QualityRequired', '_jp25RenderContractRequired', '_jp25DirectPromptRequired',
+                      '_jp25PhotographyPlan', '_jp25PhotographyReview', '_jp25PromptReview', '_jp25PrintEditorKey',
+                      '_jp25SemanticFeedback', 'pageVisualEnhancements'):
+            analysis.pop(stale, None)
+        analysis['_jp25AuthorModelKey'] = json.dumps({k: settings.get(k) for k in ('baseUrl', 'model')}, sort_keys=True)
+        analysis['_jp25AuthorReferenceKey'] = hashlib.sha256(json.dumps({
+            'images': [hashlib.sha256(r[1]).hexdigest() for r in (reference_images or [])],
+            'bindings': reference_bindings or []}, sort_keys=True).encode()).hexdigest()
+        def author_invoke(messages):
+            content, ms = invoke_ai_director_chat({**settings, '_singleModel': True, 'fallbackModels': [],
+                '_disableStreamRetry': True, '_jsonObject': True, '_jp25CreativePlanning': True,
+                '_maxOutputTokens': 11000}, messages)
+            return parse_ai_director_json(content, repair=True), ms
+        def author_checkpoint(draft):
+            analysis['_jp25ContinuousDraft'] = draft
+            key = text(settings.get('_jp25CacheKey') or settings.get('_directorCacheKey'))
+            if key:
+                try: put_ai_director_cached_analysis(key, analysis)
+                except OSError: pass
+        draft, elapsed = jp25_continuous.author(pages, analysis, author_invoke,
+            previous=analysis.get('_jp25ContinuousDraft'), checkpoint=author_checkpoint,
+            batch_size=int(number(settings.get('_jp25AuthorBatchSize'), 3)))
+        analysis['_jp25ContinuousDraft'] = draft
+        ready = len(draft['records'])
+        analysis['_creativePassStats'] = {'authoringVersion': jp25_continuous.VERSION,
+            'requestedPages': len(pages), 'refinedPages': ready, 'companyPromptPages': ready,
+            'companyPromptComplete': ready == len(pages), 'complete': ready == len(pages),
+            'formatCheckedPages': ready, 'independentReviewUsed': False,
+            **({'suiteDirectionVersion': jp25_suite_direction.VERSION,
+                'directionPages': len(draft.get('pageDirections', {}))} if analysis.get('_jp25SuiteDirectionRequired') else {}),
+            'authorCalls': sum(m.get('role') == 'assistant' for m in draft['messages']),
+            'creativeBriefStatus': draft.get('creativeBriefStatus', 'missing'),
+            'creativeBriefIssue': draft.get('creativeBriefIssue', ''),
+            'contractRepairRounds': draft.get('contractRepairRounds', 0),
+            'creativeBriefPoints': len((draft.get('creativeBrief') or {}).get('sellingPoints') or []),
+            'requestTimeMs': elapsed, 'wallTimeMs': int((time.monotonic()-started)*1000)}
+        if draft['errors']:
+            analysis['_creativePassWarning'] = limited_text(json.dumps(draft['errors'], ensure_ascii=False), '', 1400)
+        else:
+            analysis.pop('_creativePassWarning', None)
+        return analysis, elapsed
+    quality_gate = jp25_company_prompt_mode and truthy(settings.get("_jp25QualityGate"), False)
+    quality_latency_ms = 0
+    photography_blocked_pages: set[int] = set()
+    if quality_gate:
+        analysis["_jp25QualityRequired"] = True
+        analysis['_jp25RenderContractRequired'] = True
+        analysis['_jp25DirectPromptRequired'] = True
+        def product_checkpoint():
+            cache_key = text(settings.get('_jp25CacheKey') or settings.get('_directorCacheKey'))
+            if cache_key:
+                try:
+                    put_ai_director_cached_analysis(cache_key, analysis)
+                except OSError:
+                    pass
+        originals = list(reference_images or [])
+        bindings = list(reference_bindings or []) or [
+            {"index": i, "role": infer_ai_image_reference_role_from_filename(r[0]) or ("product" if i == 1 else "detail")}
+            for i, r in enumerate(originals, 1)
+        ]
+        analysis["_jp25ProductEvidenceHashes"] = [hashlib.sha256(r[1]).hexdigest() for r in originals]
+        text_design = any(p.get("jp25ReferenceMode") == "textDesign" for p in pages)
+        profile_key_parts = {"brief": analysis.get("photographyGlobalRequirements", ""),
+            "references": bindings, "hashes": analysis["_jp25ProductEvidenceHashes"], "textDesign": text_design,
+            "sourcePoints": {str(p.get("sourcePointIndex")): p.get("sourcePointVerbatim", "") for p in pages if p.get("sourcePointIndex")},
+            "version": jp25_product.VERSION}
+        profile_key = hashlib.sha256(json.dumps(profile_key_parts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        legacy_profile_key = hashlib.sha256(json.dumps({**profile_key_parts, "version": jp25_semantic.PREVIOUS_VERSION}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        if analysis.get("_jp25ProductProfile") and analysis.get("_jp25ProductProfileKey") == legacy_profile_key:
+            analysis["_jp25ProductProfileKey"] = profile_key
+        if analysis.get("_jp25ProductProfileKey") != profile_key:
+            profile_messages = jp25_product.messages(pages, analysis, bindings)
+            if originals and not text_design:
+                user_content = [{"type": "text", "text": profile_messages[1]["content"]}]
+                allowed = {int(b.get("index", i)) for i, b in enumerate(bindings, 1)
+                           if b.get("role") in {"product", "variant", "detail", "usage"}}
+                for index in sorted(allowed)[:4]:
+                    if 0 < index <= len(originals):
+                        user_content.extend([{"type": "text", "text": f"Current product evidence Image {index}"},
+                            {"type": "image_url", "image_url": {"url": ai_director_reference_data_url(originals[index - 1])}}])
+                profile_messages[1]["content"] = user_content
+            def product_invoke(messages):
+                if originals and not text_design:
+                    # Preserve the approved product originals in a format-repair request, too.
+                    messages = deepcopy(messages)
+                    messages[1]['content'] = profile_messages[1]['content']
+                content, elapsed = invoke_ai_director_chat({**settings, "_maxOutputTokens": 5000}, messages)
+                return parse_ai_director_json(content, repair=True), elapsed
+            analysis["_jp25ProductProfile"], quality_latency_ms = jp25_product.extract(pages, analysis, bindings, product_invoke)
+            analysis["_jp25ProductProfileKey"] = profile_key
+            product_checkpoint()
+        if analysis.get('_jp25ProductAuditKey') != profile_key + jp25_product.AUDIT_VERSION:
+            def product_audit_invoke(messages):
+                if originals and not text_design:
+                    messages = deepcopy(messages)
+                    attachments = []
+                    allowed = {int(b.get('index', i)) for i, b in enumerate(bindings, 1)
+                               if b.get('role') in {'product', 'variant', 'detail', 'usage'}}
+                    for index in sorted(allowed)[:4]:
+                        if 0 < index <= len(originals):
+                            attachments.append({'type': 'image_url', 'image_url': {'url': ai_director_reference_data_url(originals[index-1])}})
+                    messages[1]['content'] = [{'type': 'text', 'text': messages[1]['content']}, *attachments]
+                content, elapsed = invoke_ai_director_chat({**settings, '_maxOutputTokens': 5000}, messages)
+                return parse_ai_director_json(content, repair=True), elapsed
+            try:
+                analysis['_jp25ProductProfile'], elapsed = jp25_product.audit(analysis['_jp25ProductProfile'], pages,
+                    analysis, bindings, product_audit_invoke)
+            except jp25_product.ProductAuditPending as exc:
+                analysis['_jp25ProductProfile'] = exc.profile
+                # The normalized, source-cited corrections still face both hard
+                # page reviews below. Do not turn repeated audit prose edits into
+                # an endless pre-planning loop or label them as a product pass.
+                elapsed = 0
+                analysis['_jp25ProductAuditReport'] = {'status': 'corrected',
+                    'note': '共用描述已修正，须继续通过摄影与最终提示词的逐页检查'}
+            else:
+                analysis['_jp25ProductAuditReport'] = {'status': 'pass'}
+            quality_latency_ms += elapsed
+            analysis['_jp25ProductAuditKey'] = profile_key + jp25_product.AUDIT_VERSION
+            product_checkpoint()
+        pages = jp25_product.apply(pages, analysis)
+
+    def semantic_invoke(messages):
+        review_settings = {**settings, "_maxOutputTokens": 11000, "_totalTimeout": 180}
+        content, elapsed = invoke_ai_director_chat(review_settings, messages)
+        return parse_ai_director_json(content, repair=True), elapsed
+
+    if jp25_company_prompt_mode:
+        analysis = jp25_content.design_analysis(pages, analysis)
     if cod_company_prompt_mode:
         analysis = {**deepcopy(analysis), "_suitePageCount": len(pages)}
         analysis["_codEvidenceRoutes"] = cod_visual_routes.assignments(pages)
@@ -18987,7 +19874,7 @@ def refine_ai_director_page_visuals(
     if jp25_company_prompt_mode and truthy(settings.get("_jp25CreativePlanning"), False):
         stored_photography_plan = analysis.get("_jp25PhotographyPlan")
         if isinstance(stored_photography_plan, dict):
-            photography_plan = jp25_creative.normalize_photography_plan(stored_photography_plan, pages)
+            photography_plan = jp25_creative.normalize_photography_plan(stored_photography_plan, pages, require_storyboards=True)
             photography_plan_source = "cache"
         else:
             # Product/reference analysis has completed. One compact online plan
@@ -18995,15 +19882,64 @@ def refine_ai_director_page_visuals(
             planning_settings = {
                 **settings,
                 "_totalTimeout": clamp(int(number(os.environ.get("AI_DIRECTOR_JP25_PHOTOGRAPHY_TIMEOUT"), 150)), 60, 240),
-                "_maxOutputTokens": clamp(int(number(os.environ.get("AI_DIRECTOR_JP25_PHOTOGRAPHY_MAX_OUTPUT_TOKENS"), 6500)), 4500, 8500),
+                "_maxOutputTokens": clamp(int(number(os.environ.get("AI_DIRECTOR_JP25_PHOTOGRAPHY_MAX_OUTPUT_TOKENS"),
+                    max(6000, min(18000, len(pages) * 720)))), 4500, 24000),
             }
-            plan_content, photography_latency_ms = invoke_ai_director_chat(
-                planning_settings, jp25_creative.build_photography_plan_messages(pages, analysis)
-            )
-            photography_plan = jp25_creative.normalize_photography_plan(
-                parse_ai_director_json(plan_content, repair=True), pages
-            )
+            photography_messages = jp25_creative.build_photography_plan_messages(pages, analysis)
+            large_photography_request = len(pages) > 5 and len(photography_messages[1]['content']) > 100000
+            try:
+                if large_photography_request:
+                    from . import jp25_photography_batches
+
+                    def photography_checkpoint(draft):
+                        analysis['_jp25PhotographyDraft'] = draft
+                        checkpoint_key = text(settings.get('_jp25CacheKey') or settings.get('_directorCacheKey'))
+                        if checkpoint_key:
+                            try:
+                                put_ai_director_cached_analysis(checkpoint_key, analysis)
+                            except OSError:
+                                pass
+
+                    photography_plan, photography_latency_ms = jp25_photography_batches.plan(
+                        pages, analysis,
+                        lambda messages: invoke_ai_director_chat({**planning_settings, '_maxOutputTokens':
+                            5000 if messages[1]['content'].startswith('[JP25 SUITE COMPOSITION]') else 6000}, messages),
+                        lambda content: parse_ai_director_json(content, repair=True),
+                        draft=analysis.get('_jp25PhotographyDraft'), checkpoint=photography_checkpoint,
+                    )
+                    analysis.pop('_jp25PhotographyDraft', None)
+                else:
+                    plan_content, photography_latency_ms = invoke_ai_director_chat(planning_settings, photography_messages)
+            except ValueError as exc:
+                # Twenty-five shots plus their storyboards can exceed a small
+                # output budget. Retry the same complete contract compactly;
+                # never parse a truncated JSON tail or replace missing pages.
+                if large_photography_request or '输出额度截断' not in str(exc) or any(code in str(exc) for code in ('HTTP 401', 'HTTP 403', 'HTTP 429')):
+                    raise
+                retry_settings = {**planning_settings, '_maxOutputTokens': min(24000,
+                    max(planning_settings['_maxOutputTokens'] + 4000, int(planning_settings['_maxOutputTokens'] * 1.5)))}
+                compact = deepcopy(photography_messages)
+                compact[0]['content'] += ('\nThe previous response exceeded the output budget. Keep ALL requested pages and the same source contracts. '
+                    'Use concise concrete phrases: each scene/action/layout/evidence field <=35 English words, camera/light <=16 words, '
+                    'and each Chinese storyboard summary <=28 characters. Do not repeat shared product identity in every field. '
+                    'Return complete JSON, no commentary or alternative proposals.')
+                plan_content, photography_latency_ms = invoke_ai_director_chat(retry_settings, compact)
+            if not large_photography_request:
+                photography_plan = jp25_creative.normalize_photography_plan(
+                    parse_ai_director_json(plan_content, repair=True), pages, require_storyboards=True
+                )
             photography_plan_source = "model"
+        # Review the same shared subjects that authors and the renderer receive,
+        # including a newly planned construction on the first uncached run.
+        analysis["_jp25PhotographyPlan"] = photography_plan
+        if quality_gate:
+            reviewed, report, elapsed = jp25_semantic.check_batches("photography", pages, analysis,
+                photography_plan["pages"], semantic_invoke, analysis.get("_jp25PhotographyReview"))
+            photography_plan = jp25_creative.normalize_photography_plan(
+                {**photography_plan, "pages": reviewed}, pages, require_storyboards=True)
+            analysis["_jp25PhotographyReview"] = report
+            photography_blocked_pages = set(report["blockedPages"])
+            quality_latency_ms += elapsed
         analysis["_jp25PhotographyPlan"] = photography_plan
         pages = jp25_creative.apply_photography_plan(pages, photography_plan)
         cache_key = text(settings.get("_jp25CacheKey"))
@@ -19022,6 +19958,15 @@ def refine_ai_director_page_visuals(
         if company_prompt_mode and isinstance(analysis.get("pageVisualEnhancements"), dict)
         else {}
     )
+    if quality_gate:
+        previous_page_map = dict(previous_page_map)
+        pending_candidates = analysis.get('_jp25PendingPromptCandidates') or {}
+        for page in pages:
+            key = str(page['page'])
+            pending = pending_candidates.get(key)
+            if (key not in previous_page_map and isinstance(pending, dict)
+                    and pending.get('contentKey') == jp25_semantic.pending_key(page, analysis)):
+                previous_page_map[key] = pending.get('candidate')
     page_map: dict[str, dict[str, Any]] = {
         str(page_number): normalized
         for raw_page, raw_enhancement in previous_page_map.items()
@@ -19039,9 +19984,17 @@ def refine_ai_director_page_visuals(
             for field in AI_IMAGE_JP_COMPANY_PROMPT_LAYER_FIELDS
         )
     }
-    latency_ms = photography_latency_ms
+    if quality_gate:
+        # Cached layers are not ready until their exact source/product/candidate hash passes.
+        remote_company_prompt_pages.clear()
+        for blocked in photography_blocked_pages:
+            page_map.pop(str(blocked), None)
+            remote_pages.discard(blocked)
+    latency_ms = photography_latency_ms + quality_latency_ms
     refinement_started = time.monotonic()
     warnings: list[str] = []
+    if photography_blocked_pages:
+        warnings.append("摄影策划语义检查未通过页：" + ",".join(map(str, sorted(photography_blocked_pages))))
     split_fallback_used = False
     batch_size = (
         clamp(
@@ -19063,6 +20016,10 @@ def refine_ai_director_page_visuals(
         if len(pages) > 8
         else max(1, len(pages))
     )
+    if analysis.get('_jp25DirectPromptRequired'):
+        # A complete prompt plus its seven review layers exceeds the gateway's
+        # 120-second response window when authored two pages at a time.
+        batch_size = 1
     requested_page_numbers = {
         int(number(page.get("page"), 0))
         for page in pages
@@ -19071,8 +20028,9 @@ def refine_ai_director_page_visuals(
     pending_pages = [
         page
         for page in pages
-        if not company_prompt_mode
-        or int(number(page.get("page"), 0)) not in remote_company_prompt_pages
+        if int(number(page.get("page"), 0)) not in photography_blocked_pages
+        and (not company_prompt_mode or int(number(page.get("page"), 0)) not in (
+            set(int(k) for k in page_map) if quality_gate else remote_company_prompt_pages))
     ]
     batches = [pending_pages[cursor : cursor + batch_size] for cursor in range(0, len(pending_pages), batch_size)]
     active_model = text(ai_director_last_call_info(settings).get("model")) or text(settings.get("model"))
@@ -19084,6 +20042,7 @@ def refine_ai_director_page_visuals(
         **settings,
         "model": active_model,
         "fallbackModels": refinement_fallbacks,
+        **({"_reasoningEffort": "low"} if cod_company_prompt_mode else {}),
         # The saved administrator timeout also applies to the page batches.  The
         # former 60-second cap caused healthy 120-second configurations to fail.
         "timeout": clamp(int(number(settings.get("timeout"), 120)), 30, 180),
@@ -19105,9 +20064,9 @@ def refine_ai_director_page_visuals(
             if company_prompt_mode
             else int(number(settings.get("_totalTimeout"), 0))
         ),
-        # Each refinement response contains only a few compact page blueprints.
-        # A bounded output budget shortens upstream reasoning/stream duration and
-        # avoids the proxy closing an otherwise valid response around 60 seconds.
+        # COD batches author three full seven-layer prompts. GPT's token budget
+        # includes reasoning; 5,000 tokens can leave no room for the actual JSON.
+        # Keep JP25's separate budget and retain explicit administrator overrides.
         "_maxOutputTokens": (
             clamp(
                 int(
@@ -19117,11 +20076,11 @@ def refine_ai_director_page_visuals(
                             if jp25_company_prompt_mode
                             else "AI_DIRECTOR_COD_REFINEMENT_MAX_OUTPUT_TOKENS"
                         ),
-                        5000,
+                        12000 if cod_company_prompt_mode else 5000,
                     )
                 ),
                 3000,
-                8000,
+                12000 if cod_company_prompt_mode else 8000,
             )
             if company_prompt_mode
             else clamp(
@@ -19234,7 +20193,7 @@ def refine_ai_director_page_visuals(
             with result_lock:
                 latency_ms += batch_latency_ms
             payload = parse_ai_director_json(content, repair=company_prompt_mode)
-            raw_pages = payload.get("pages") if isinstance(payload.get("pages"), list) else []
+            raw_pages = ai_director_refinement_records(payload, expected_pages)
             returned_pages: set[int] = set()
             for item in raw_pages:
                 if not isinstance(item, dict):
@@ -19380,6 +20339,41 @@ def refine_ai_director_page_visuals(
             )
             warnings.append(f"跨页摄影路线重复，已等待重写：{pair_text}")
 
+    if quality_gate:
+        review_pages = [page for page in pages if str(int(number(page.get("page"), 0))) in page_map]
+        candidates, copy_key, copy_edits, copy_ms = jp25_render.review_copy(review_pages, analysis,
+            [page_map[str(page['page'])] for page in review_pages], semantic_invoke)
+        for page, candidate in zip(review_pages, candidates):
+            page_map[str(page['page'])] = normalize_ai_director_visual_enhancement(candidate)
+        analysis['_jp25PrintEditorKey'] = copy_key
+        analysis['_jp25PrintCopyEdits'] = copy_edits
+        latency_ms += copy_ms
+        previous_review = analysis.get("_jp25PromptReview", {})
+        reviewed, combined_report, elapsed = jp25_semantic.check_batches("prompt", review_pages, analysis,
+            [page_map[str(page["page"])] for page in review_pages], semantic_invoke, previous_review)
+        latency_ms += elapsed
+        for page, candidate in zip(review_pages, reviewed):
+            page_map[str(page["page"])] = normalize_ai_director_visual_enhancement(candidate)
+        warnings.extend("提示词语义检查未完成：" + limited_text(e, "", 180) for e in combined_report['errors'])
+        blocked = set(combined_report["blockedPages"]) | photography_blocked_pages
+        # Keep corrected but unapproved drafts separate from renderable pages.
+        # A cached continuation reviews the actual correction instead of paying
+        # to author a fresh draft that can repeat the same mistake.
+        analysis['_jp25PendingPromptCandidates'] = {
+            str(page['page']): {'contentKey': jp25_semantic.pending_key(page, analysis), 'candidate': deepcopy(candidate)}
+            for page, candidate in zip(review_pages, reviewed)
+            if page['page'] in blocked and page['page'] in combined_report['repairedPages']
+        }
+        for n in blocked:
+            page_map.pop(str(n), None)
+            remote_pages.discard(n)
+        remote_company_prompt_pages = set(combined_report["passedPages"])
+        analysis["_jp25PromptReview"] = combined_report
+        analysis["_jp25SemanticFeedback"] = {**analysis.get("_jp25PhotographyReview", {}).get("failures", {}),
+                                           **combined_report["failures"]}
+        if blocked:
+            warnings.append("卖点与画面检查未通过页，等待修正：" + ",".join(map(str, sorted(blocked))))
+
     combined_remote_pages = remote_pages & requested_page_numbers
     combined_company_prompt_pages = remote_company_prompt_pages & requested_page_numbers
     deferred_pages.difference_update(combined_company_prompt_pages)
@@ -19406,8 +20400,16 @@ def refine_ai_director_page_visuals(
             ("429", "503", "overloaded", "rate limit", "too many requests", "限流")) for item in request_errors),
         **({
             "photographyPlanPages": len(analysis["_jp25PhotographyPlan"]["pages"]),
+            "compositionRoutePages": len(analysis["_jp25PhotographyPlan"].get("shotRoutes", [])),
             "photographyPlanSource": photography_plan_source or "cache",
         } if jp25_company_prompt_mode and analysis.get("_jp25PhotographyPlan") else {}),
+        **({"semanticReviewVersion": jp25_semantic.VERSION,
+            "semanticReviewedPages": len(analysis.get("_jp25PromptReview", {}).get("passedPages", [])),
+            "semanticRepairedPages": analysis.get("_jp25PromptReview", {}).get("repairedPages", []),
+            "semanticBlockedPages": sorted(set(analysis.get("_jp25PromptReview", {}).get("blockedPages", [])) | photography_blocked_pages),
+            "semanticFailures": analysis.get("_jp25SemanticFeedback", {}),
+            "productCategory": analysis.get("_jp25ProductProfile", {}).get("category", ""),
+            "productUnknowns": analysis.get("_jp25ProductProfile", {}).get("unknowns", [])} if quality_gate else {}),
     }
     if warnings:
         refined["_creativePassWarning"] = limited_text("；".join(warnings), "", 600)
@@ -19620,6 +20622,8 @@ def build_ai_director_jp25_compact_analysis_messages(
         "[Product] Inspect the uploaded product references and preserve the exact product.",
         4200,
     )
+    if jp25_workbench.TEXT_DESIGN_MARKER in base_prompt:
+        product_context = jp25_workbench.TEXT_DESIGN_INSTRUCTION
     production_brief = ai_image_cod_expressive_brief(brief, AI_IMAGE_DIRECTOR_BRIEF_LIMIT)
     market_version = text(AI_IMAGE_JP_MARKET_RESEARCH.get("version"), "jp-market-research")
     inspiration_payload = inspiration if isinstance(inspiration, dict) else {}
@@ -19704,6 +20708,11 @@ def build_ai_director_jp25_compact_analysis_messages(
     if "country_profile" in locals() and country_profile:
         user_text = user_text.replace("Japanese font tone, information density and space allocation", director_font_instruction)
         user_text = user_text.replace("Japanese wording", "localized wording")
+    if jp25_workbench.TEXT_DESIGN_MARKER in base_prompt:
+        user_text = user_text.replace(
+            "Extract observable colors, exact shape/construction, material and label anchors.",
+            "Describe colors and construction from the written target; extract identity and visual craft from uploads only.")
+        user_text += "\n" + jp25_workbench.TEXT_DESIGN_INSTRUCTION + "\n[Shared written target]\n" + jp25_content.written_identity(brief)
     user_content: Any = user_text
     if vision_enabled and reference_image:
         user_content = [
@@ -20091,6 +21100,11 @@ def build_ai_director_messages(
             f"For every page, visualize the complete finished photograph before writing any prompt language. Think like a real photographer creating a shooting brief: establish emotionAnchor and shotConcept first, then specify focal length and camera height, light direction and color temperature, percentage-based spatial allocation, exact material rendering, shared art direction and riskControls. One page owns one selling point. Brand pages use exactly one dominant photograph plus one integrated copy zone. Ordinary selling and deep-proof pages use one dominant photograph, one copy zone and at most one explicitly required proof inset. Only the locked comparison, 2x2 pain grid and verified size/color pages use their narrow structured layouts. Keep copy few, large and exact. {director_people_instruction} The local previsualization is the baseline; improve camera and light without adding content, changing product, scene category, action, wording or source selling-point meaning."
         )
     reference_breakdown_schema = '"referenceBreakdown":[{"index":1,"role":"product|detail|usage|person|scene|layout|styleset|package|other","product":"visible product/color/material/structure facts only","layout":"module geometry/font tone/density/spacing","informationArchitecture":"module count/hierarchy/evidence pattern","useAs":"product-lock|identity-only|layout-skeleton-only|art-direction-only|scene-blueprint-only|evidence-only","exclude":"attributes this reference must not transfer"}]'
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY:
+        page_analysis_instruction += '\n' + jp25_visual_brief.reference_instruction()
+        reference_breakdown_schema = reference_breakdown_schema.replace('"exclude":',
+            '"personIdentity":"Optional, person role only: visible face and hair, not clothing",'
+            '"visualClues":{"subject":"visible interaction","style":"visible treatment","shot":"framing and focus","setting":"necessary environment","lighting":"source and surface effect"},"exclude":')
     response_schema = (
         f'{{"productSummary":"...","referenceAnalysis":{{"product":"...","layout":"...","informationArchitecture":"..."}},{reference_breakdown_schema},"productVisualDNA":{{"observableColors":["#RRGGBB"],"backgroundColor":"#RRGGBB","accentColor":"#RRGGBB","textColor":"#RRGGBB","shapeAnchors":["..."],"materialAnchors":["..."],"labelAnchors":["..."]}},"marketResearch":{{"version":"copy supplied version","directorObservations":"..."}},"mainSellingPoints":[{{"title":"自然な日本語","description":"...","copyLabels":["...","..."],"evidenceDirection":"..."}}],"secondarySellingPoints":[{{"title":"自然な日本語","description":"...","copyLabels":["...","..."],"evidenceDirection":"..."}}],"globalRequirements":["..."],"factAudit":{{"provided":[{{"claim":"..."}}],"visible":[{{"claim":"..."}}],"inferred":[{{"claim":"..."}}],"blocked":[{{"claim":"...","category":"...","reason":"..."}}]}},"inspirationBlueprint":{{"camera":"...","lighting":"...","composition":"...","artDirection":"...","riskControls":["...","...","..."]}}}}'
         if batched_director_suite
@@ -20186,12 +21200,16 @@ def refine_ai_image_suite_plan_with_director(
     reference_bindings: list[dict[str, Any]] | None = None,
     force_reanalyze: bool = False,
     company_effect_mode: bool = False,
+    knowledge_refresh_id: str = '',
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     settings = load_ai_director_settings()
     fallback_analysis = normalize_ai_director_analysis({}, base_prompt, brief, suite_key)
     resolved_director_suite_key = normalize_ai_image_suite_key(suite_key)
+    jp25_director_suite = resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY
     if resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY:
         settings = ai_director_jp25_runtime_settings(settings)
+        if knowledge_refresh_id:
+            settings['_jp25KnowledgeRefreshId'] = knowledge_refresh_id
     public_settings = public_ai_director_settings(settings)
     company_effect_suite = resolved_director_suite_key in AI_IMAGE_COMPANY_EFFECT_SUITE_KEYS
     creative_director_suite = (
@@ -20327,6 +21345,9 @@ def refine_ai_image_suite_plan_with_director(
                         "composition": clean_ai_image_suite_text(page.get("composition"), 260),
                         "hasHuman": ai_image_page_has_human(page),
                         "marketResearchVersion": limited_text(page.get("marketResearchVersion"), "", 80),
+                        **({'userAdjustments': page.get('userAdjustments', {}),
+                            'referenceBindings': reference_bindings or []}
+                           if resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY else {}),
                         "planVersion": (
                             AI_IMAGE_COD_DETAIL_PLAN_VERSION
                             if resolved_director_suite_key == AI_IMAGE_COD_DETAIL_SUITE_KEY
@@ -20359,6 +21380,14 @@ def refine_ai_image_suite_plan_with_director(
         inspiration_signature=inspiration_signature,
     )
     cached_analysis = None if force_reanalyze else get_ai_director_cached_analysis(cache_key)
+    if (cached_analysis and jp25_director_suite and knowledge_refresh_id and
+            cached_analysis.get('_jp25KnowledgeRefreshId') != knowledge_refresh_id):
+        # Explicit UI action only: reuse product analysis, author a fresh creative
+        # draft. The action ID makes retries idempotent instead of resetting again.
+        cached_analysis = deepcopy(cached_analysis)
+        cached_analysis.pop('_jp25ContinuousDraft', None)
+        cached_analysis['_creativePassStats'] = {'companyPromptComplete': False}
+        cached_analysis['_jp25KnowledgeRefreshId'] = knowledge_refresh_id
     partial_cached_analysis: dict[str, Any] | None = None
     resumable_company_prompt_suite = (
         resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY and company_effect_mode
@@ -20369,7 +21398,15 @@ def refine_ai_image_suite_plan_with_director(
             if isinstance(cached_analysis.get("_creativePassStats"), dict)
             else {}
         )
-        if not truthy(cached_stats.get("companyPromptComplete"), False):
+        if not truthy(cached_stats.get("companyPromptComplete"), False) or (
+            resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY
+            and cached_analysis.get('_jp25ContinuousDraft')
+            and not jp25_continuous.cached_policy_current(cached_analysis)
+        ) or (
+            resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY
+            and cached_analysis.get('_jp25RenderContractRequired') and (
+                not cached_analysis.get('_jp25PrintEditorKey')
+                or cached_analysis.get('_jp25PromptReview', {}).get('version') != jp25_semantic.VERSION)):
             # Preserve every remotely authored page and resume only the missing
             # page numbers below.  Discarding this cache caused each retry to
             # restart the whole 25-page pass and made completion unlikely when
@@ -20377,6 +21414,8 @@ def refine_ai_image_suite_plan_with_director(
             partial_cached_analysis = deepcopy(cached_analysis)
             cached_analysis = None
     if cached_analysis:
+        if jp25_director_suite:
+            cached_analysis = jp25_content.design_analysis(base_pages, cached_analysis, brief)
         cached_analysis["factAudit"] = normalize_ai_director_fact_audit(
             cached_analysis.get("factAudit"),
             brief,
@@ -20481,6 +21520,7 @@ def refine_ai_image_suite_plan_with_director(
             analysis = partial_cached_analysis
             if resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY:
                 analysis["photographyGlobalRequirements"] = brief or base_prompt
+                analysis = jp25_content.design_analysis(base_pages, analysis, brief)
             analysis["factAudit"] = normalize_ai_director_fact_audit(
                 analysis.get("factAudit"),
                 brief,
@@ -20518,7 +21558,7 @@ def refine_ai_image_suite_plan_with_director(
                 **settings,
                 "_directorCacheKey": cache_key,
                 **(
-                    {"_jp25CreativePlanning": True, "_jp25CacheKey": cache_key}
+                    {"_jp25CreativePlanning": True, "_jp25QualityGate": True, "_jp25ContinuousAuthor": True, "_jp25SuiteDirection": True, "_jp25CacheKey": cache_key}
                     if resolved_director_suite_key == AI_IMAGE_LANDING_SUITE_KEY
                     else {}
                 ),
@@ -20609,7 +21649,8 @@ def refine_ai_image_suite_plan_with_director(
                 "creativePassStats": creative_pass_stats,
                 "creativePassWarning": creative_pass_warning,
                 "message": (
-                    f"已续写线上七层Prompt：{previous_prompt_pages}/{len(base_pages)} → {company_prompt_pages}/{len(base_pages)}"
+                    ("已续写连续导演完整Prompt：" if creative_pass_stats.get('authoringVersion') == jp25_continuous.VERSION else "已续写线上七层Prompt：")
+                    + f"{previous_prompt_pages}/{len(base_pages)} → {company_prompt_pages}/{len(base_pages)}"
                     + ("，现已齐全" if company_prompt_complete else "，下次仅继续缺失页")
                 ),
                 "productSummary": safe_ai_director_text(analysis.get("productSummary"), 500),
@@ -20650,7 +21691,7 @@ def refine_ai_image_suite_plan_with_director(
         analysis_settings = {
             **settings,
             "_directorCacheKey": cache_key,
-            **({"_jp25CreativePlanning": True, "_jp25CacheKey": cache_key} if jp25_director_suite else {}),
+            **({"_jp25CreativePlanning": True, "_jp25QualityGate": True, "_jp25ContinuousAuthor": True, "_jp25SuiteDirection": True, "_jp25CacheKey": cache_key} if jp25_director_suite else {}),
             "_totalTimeout": (
                 clamp(
                     int(
@@ -20754,6 +21795,7 @@ def refine_ai_image_suite_plan_with_director(
             ]
         if jp25_director_suite:
             analysis["photographyGlobalRequirements"] = brief or base_prompt
+            analysis = jp25_content.design_analysis(base_pages, analysis, brief)
         point_locked_base_pages = apply_ai_director_selling_points_to_pages(
             base_pages,
             analysis,
@@ -20832,15 +21874,23 @@ def refine_ai_image_suite_plan_with_director(
                 creative_pass_complete = truthy(creative_pass_stats.get("complete"), False)
             except Exception as creative_exc:
                 creative_pass_warning = limited_text(creative_exc, "", 300)
+                # The second pass owns a copy and saves completed stages before
+                # requesting the next one. Do not overwrite that progress with
+                # the caller's pre-product-analysis copy on a later failure.
+                if jp25_director_suite:
+                    checkpoint = get_ai_director_cached_analysis(cache_key)
+                    if checkpoint and checkpoint.get('_jp25ProductProfileKey'):
+                        analysis = checkpoint
                 creative_pass_stats = {
                     "requestedPages": len(fact_locked_base_pages),
                     "refinedPages": 0,
                     "companyPromptPages": 0,
-                    "companyPromptComplete": False,
                     "fallbackPages": len(fact_locked_base_pages),
-                    "complete": False,
                     "initialBatchSize": 0,
                     "splitRetryUsed": False,
+                    **(analysis.get('_creativePassStats') or {}),
+                    "companyPromptComplete": False,
+                    "complete": False,
                 }
         try:
             put_ai_director_cached_analysis(cache_key, analysis)
@@ -21231,7 +22281,7 @@ def inspect_jp25_images(fields: dict[str, Any], files: dict[str, Any], actor: di
     if not can_use_ai_image(actor):
         raise ValueError("当前账号没有图片检查权限")
     if fields.get("suiteKey") != AI_IMAGE_LANDING_SUITE_KEY:
-        raise ValueError("此检查仅支持日本产品落地页25图")
+        raise ValueError(f"此检查仅支持日本产品落地页{AI_IMAGE_SUITE_COUNT}图")
     try:
         numbers = json.loads(fields.get("pageNumbers", "[]"))
         pages = json.loads(fields.get("suitePlan", "[]"))
@@ -21314,6 +22364,48 @@ def sync_visual_agent_plan(payload: dict[str, Any], actor: dict[str, Any]) -> di
             'synchronized': bool(differences), 'differences': differences}
 
 
+def ensure_ai_image_suite_page_count(
+    pages: list[dict[str, Any]],
+    suite_count: int,
+    suite_key: str,
+    base_prompt: str,
+    brief: str,
+    size: str,
+    country: str = "",
+) -> tuple[list[dict[str, Any]], int]:
+    """Guarantee the response carries exactly page numbers 1..suite_count.
+
+    A director pass, a resumed draft or a cached analysis can come back with a
+    shorter or reordered suite. The panel rejects any length mismatch outright,
+    so the missing tail is rebuilt from the same local plan the request started
+    from instead of failing the whole run. Returns the repaired list and how
+    many pages had to be rebuilt.
+    """
+    wanted = max(1, int(suite_count or 0))
+    numbers = [int(number(page.get("page"), 0)) for page in (pages or [])]
+    if numbers == list(range(1, wanted + 1)):
+        return pages, 0
+    try:
+        local = build_ai_image_suite_plan(
+            base_prompt, brief, size, suite_key=suite_key, country=country, count=wanted,
+        )
+    except Exception:
+        return pages, 0
+    fallback = {int(number(page.get("page"), 0)): page for page in local}
+    existing = {number_: page for number_, page in zip(numbers, pages) if number_}
+    repaired: list[dict[str, Any]] = []
+    rebuilt = 0
+    for page_number in range(1, wanted + 1):
+        if page_number in existing:
+            repaired.append(existing[page_number])
+        elif page_number in fallback:
+            repaired.append(fallback[page_number])
+            rebuilt += 1
+    if len(repaired) != wanted:
+        return pages, 0
+    return repaired, rebuilt
+
+
 def plan_ai_image_suite(
     payload: dict[str, Any],
     actor: dict[str, Any],
@@ -21326,10 +22418,17 @@ def plan_ai_image_suite(
     suite_key = normalize_ai_image_suite_key(payload.get("suiteKey") or AI_IMAGE_SUITE_KEY)
     if not suite_key:
         raise ValueError("不支持的落地页套图类型")
+    if suite_key == AI_IMAGE_AMAZON_APLUS_SUITE_KEY and 'aplusWorkbench' in payload:
+        import sys
+        return aplus_workbench.plan(sys.modules[__name__],payload,actor,
+            list(reference_images or ([] if reference_image is None else [reference_image])),reference_bindings or [])
     prompt = limited_text(payload.get("prompt"), "", AI_IMAGE_PROVIDER_PROMPT_LIMIT)
     brief = limited_text(payload.get("suiteBrief"), "", AI_IMAGE_SUITE_BRIEF_LIMIT)
     if suite_key == AI_IMAGE_LANDING_SUITE_KEY:
-        prompt = jp25_workbench.planning_brief(prompt, payload.get("jp25Workbench"))
+        prompt = jp25_workbench.planning_brief(
+            prompt, payload.get("jp25Workbench"),
+            page_count=normalize_ai_image_suite_count(suite_key, payload.get("suiteCount")),
+        )
     if not prompt and not brief:
         raise ValueError("请先填写商品卖点或创作需求")
     suite_config = ai_image_suite_config(suite_key)
@@ -21349,6 +22448,15 @@ def plan_ai_image_suite(
         country=suite_country,
         count=suite_count,
     )
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY:
+        reference_mode = jp25_workbench.normalize(payload.get("jp25Workbench")).get("referenceMode", "productCopy")
+        for page in pages:
+            page["jp25ReferenceMode"] = reference_mode
+            if reference_mode == "textDesign":
+                page["writtenProductIdentity"] = page.get("productIdentityContract") or jp25_content.written_identity(brief, jp25_workbench.normalize(payload.get("jp25Workbench")).get("productNotes", ""))
+        reference_bindings = jp25_workbench.design_reference_bindings(
+            reference_bindings, len(reference_images or ([] if reference_image is None else [reference_image])), payload.get("jp25Workbench"))
+        pages = [jp25_workbench.effective_page(page, payload.get('jp25Workbench')) for page in pages]
     if suite_key in AI_IMAGE_COD_COUNTRY_SUITE_KEYS:
         pages = [
             {
@@ -21404,6 +22512,8 @@ def plan_ai_image_suite(
             reference_bindings=reference_bindings,
             force_reanalyze=force_reanalyze,
             company_effect_mode=company_effect_mode,
+            knowledge_refresh_id=(limited_text(payload.get('knowledgeRefreshId'), '', 80)
+                                  if suite_key == AI_IMAGE_LANDING_SUITE_KEY else ''),
         )
     else:
         settings = public_ai_director_settings()
@@ -21456,6 +22566,40 @@ def plan_ai_image_suite(
             page["supportingDetail"] = supporting_detail
         else:
             page.pop("supportingDetail", None)
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY:
+        for page in pages:
+            page["jp25ReferenceMode"] = reference_mode
+            if reference_mode == "textDesign":
+                page["writtenProductIdentity"] = page.get("productIdentityContract") or jp25_content.written_identity(brief, jp25_workbench.normalize(payload.get("jp25Workbench")).get("productNotes", ""))
+                page["productTruthSummary"] = page["writtenProductIdentity"]
+        if reference_mode == "textDesign":
+            pages = [jp25_workbench.effective_page(page, payload.get('jp25Workbench')) for page in pages]
+        # Deterministic carousel acceptance gates run after the director pass so
+        # the UI can explain exactly what is missing before any paid render.
+        # The coverage floor follows the number of points the product actually
+        # supplied, so a three-point product is never failed for lacking five.
+        expected_source_points = len(extract_ai_image_jp_source_points(prompt, brief)) or None
+        director["carouselContract"] = jp25_workbench.carousel_report(
+            pages, payload.get("jp25Workbench"),
+            expected_source_points=expected_source_points,
+        )
+        creative_brief = next((page.get("jp25CreativeBrief") for page in pages
+                               if isinstance(page.get("jp25CreativeBrief"), dict)), None)
+        if creative_brief:
+            director["creativeBrief"] = creative_brief
+            director["creativeBriefReport"] = jp25_workbench.brief_report(creative_brief)
+        knowledge_report = next((page.get('jp25KnowledgeReport') for page in pages
+                                 if isinstance(page.get('jp25KnowledgeReport'), dict)), None)
+        if knowledge_report:
+            director['knowledgeReport'] = obsidian_knowledge.public_report(knowledge_report)
+        # The panel rejects any page-count mismatch, so repair the tail here
+        # rather than returning a suite the caller cannot use.
+        pages, rebuilt_pages = ensure_ai_image_suite_page_count(
+            pages, suite_count, suite_key, prompt, brief, size, suite_country,
+        )
+        if rebuilt_pages:
+            director["pageCountRepair"] = rebuilt_pages
+            director["pageCountRequested"] = suite_count
     company_prompt_status = (
         ai_image_company_prompt_status(pages, suite_count, suite_key)
         if company_effect_mode and suite_key in {
@@ -21766,7 +22910,7 @@ def ai_image_jp25_plan_singleflight_key(
 ) -> str:
     source = {
         "version": AI_IMAGE_SUITE_PLAN_VERSION,
-        "workbench": {k: v for k, v in jp25_workbench.normalize(payload.get("jp25Workbench")).items() if k != "pages"},
+        "workbench": jp25_workbench.normalize(payload.get("jp25Workbench")),
         "prompt": text(payload.get("prompt")),
         "brief": text(payload.get("suiteBrief")),
         "model": text(load_ai_director_settings().get("model")),
@@ -21805,7 +22949,7 @@ def plan_ai_image_jp25_singleflight(
             600,
         )
         if not entry["event"].wait(wait_seconds):
-            raise ValueError("同一套日本25图线上导演任务仍在运行，请稍后再次查看")
+            raise ValueError(f"同一套日本{AI_IMAGE_SUITE_COUNT}图线上导演任务仍在运行，请稍后再次查看")
         if entry.get("error"):
             raise ValueError(text(entry["error"]))
         return deepcopy(entry.get("result") or {})
@@ -21835,7 +22979,8 @@ def plan_ai_image_suite_upload(fields: dict[str, Any], files: dict[str, Any], ac
         for key, item in sorted(files.items(), key=reference_upload_order)
         if key == "image" or key.startswith("reference")
     ]
-    reference_images = [read_ai_image_upload(item, "参考图") for item in reference_items[:16]]
+    reference_limit = 32 if fields.get('aplusWorkbench') is not None else 16
+    reference_images = [read_ai_image_upload(item, "参考图") for item in reference_items[:reference_limit]]
     reference_image = reference_images[0] if reference_images else None
     payload = dict(fields)
     payload.setdefault("useDirector", "true")
@@ -22155,6 +23300,10 @@ def apply_ai_image_suite_typography(
     for position, (image_bytes, _mime) in enumerate(images):
         page_index = page_indexes[position] if position < len(page_indexes) else position
         page = pages[page_index] if 0 <= page_index < len(pages) else {}
+        if page.get('aplus',{}).get('version') == aplus_workbench.VERSION:
+            rendered_image,meta = aplus_workbench.typeset(image_bytes,page,font_path)
+            rendered.append(rendered_image);metadata.append(meta)
+            continue
         headline = clean_ai_image_suite_text(page.get("headline"), 120)
         text_policy = text(page.get("textPolicy")).strip().lower()
         if text_policy == "none" or (
@@ -22684,6 +23833,8 @@ def _generate_images_via_chatgpt2api_tasks_single(
     request_id = uuid.uuid4().hex[:6] if prompts else ""
     suite_batch_size = clamp(int(number(os.environ.get("CHATGPT2API_IMAGE_TASK_BATCH_SIZE"), 2)), 1, 4)
     submit_batch_size = suite_batch_size if prompts else count
+    if model == "codex-gpt-image-2":
+        submit_batch_size = 1
     task_ids: list[str] = []
     logged_error_ids: set[str] = set()
     outputs: list[dict[str, Any]] = []
@@ -22710,6 +23861,10 @@ def _generate_images_via_chatgpt2api_tasks_single(
                     task_prompts[index],
                     page_reference_images,
                 )
+                # Sources are selected per page. An identity photo used by another
+                # page does not make this product-only output an edit request.
+                is_edit = bool(task_reference_images)
+                submit_endpoint = f"{root_url}/api/image-tasks/{'edits' if is_edit else 'generations'}"
                 task_id = (
                     f"sosove-{batch_id}-p{page_index + 1:02d}-r{request_id}-a1"
                     if batch_id
@@ -22889,10 +24044,11 @@ def generate_images_via_chatgpt2api_tasks(
     suite_run_id: str = "",
     node_affinity_key: str = "",
     actor: dict[str, Any] | None = None,
+    single_submission: bool = False,
 ) -> list[tuple[bytes, str]] | dict[str, Any]:
     """Dispatch an image request after taking a fair, process-wide panel slot."""
     await_ai_image_health_monitor_ready()
-    with ai_image_request_slot(actor):
+    with ai_image_request_slot(actor), ai_image_model_request_slot(model):
         return _dispatch_images_via_chatgpt2api_tasks(
             prompt=prompt,
             model=model,
@@ -22906,6 +24062,7 @@ def generate_images_via_chatgpt2api_tasks(
             page_indexes=page_indexes,
             suite_run_id=suite_run_id,
             node_affinity_key=node_affinity_key,
+            **({"single_submission": True} if single_submission else {}),
         )
 
 
@@ -22923,9 +24080,10 @@ def _dispatch_images_via_chatgpt2api_tasks(
     page_indexes: list[int] | None = None,
     suite_run_id: str = "",
     node_affinity_key: str = "",
+    single_submission: bool = False,
 ) -> list[tuple[bytes, str]] | dict[str, Any]:
     """Dispatch image tasks across all configured VPS nodes in parallel."""
-    nodes = chatgpt2api_service_nodes()
+    nodes = chatgpt2api_nodes_for_model(chatgpt2api_service_nodes(), model)
     if len(nodes) == 1:
         node = nodes[0]
         _assignments, _reserved = reserve_ai_image_generation_nodes(nodes, [int(page_indexes[0]) if page_indexes else 0])
@@ -23065,7 +24223,7 @@ def _dispatch_images_via_chatgpt2api_tasks(
         1,
         min(4, len(nodes)),
     )
-    if prompt.startswith("[Atelier page "):
+    if single_submission or prompt.startswith("[Atelier page ") or model == "codex-gpt-image-2":
         # Atelier's durable queue owns redo decisions. Racing the same paid
         # page on two providers would defeat submission idempotency.
         hedge_node_count = 1
@@ -23776,7 +24934,9 @@ def prune_ai_image_output_files(force: bool = False) -> dict[str, int]:
     try:
         from .cod_prompt_assets import protected_legacy_material_ids
         atelier_protected = protected_legacy_material_ids()
-    except (ValueError, OSError, TypeError):
+        # Images shown by saved visual-director projects are kept as long as the project.
+        atelier_protected |= design_robot.protected_material_ids(VisualAgentStore(DATA_DIR))
+    except (ValueError, OSError, TypeError, sqlite3.Error):
         # A corrupt archive may still hold the only reference to an old image.
         # Postpone cleanup rather than delete data we cannot account for.
         return {"removed": 0, "bytes": 0}
@@ -23903,6 +25063,7 @@ def generate_ai_image_tasks_with_transient_retry(
     page_indexes: list[int] | None = None,
     suite_run_id: str = "",
     node_affinity_key: str = "",
+    single_submission: bool = False,
 ) -> list[tuple[bytes, str]] | dict[str, Any]:
     """Use a second scheduler attempt for short-lived provider failures.
 
@@ -23911,7 +25072,7 @@ def generate_ai_image_tasks_with_transient_retry(
     partial response and are retried by the page-aware browser scheduler.
     """
     max_attempts = clamp(int(number(os.environ.get("CHATGPT2API_IMAGE_TRANSIENT_RETRIES"), 1)), 0, 3) + 1
-    if prompt.startswith("[Atelier page "):
+    if single_submission or prompt.startswith("[Atelier page "):
         max_attempts = 1
     last_error: Exception | None = None
     for attempt in range(1, max_attempts + 1):
@@ -23930,6 +25091,7 @@ def generate_ai_image_tasks_with_transient_retry(
                 suite_run_id=suite_run_id,
                 node_affinity_key=node_affinity_key,
                 actor=actor,
+                **({"single_submission": True} if single_submission else {}),
             )
         except ImageTaskApiUnavailable:
             raise
@@ -23967,7 +25129,7 @@ def generate_ad_launch_ai_image(payload: dict[str, Any], actor: dict[str, Any]) 
     if normalize_ai_image_suite_key(payload.get("suiteKey")):
         raise ValueError("落地页套图需要上传产品参考图，请选择“日系落地页套图”并上传产品主图")
     single_prompt_blueprint: dict[str, Any] = {}
-    if shared_ai_director_open_prompts_enabled():
+    if truthy(payload.get("useDirector"), True) and shared_ai_director_open_prompts_enabled():
         prompt, single_prompt_blueprint = enhance_single_ai_image_prompt_with_open_prompts(
             prompt,
             template_key,
@@ -24007,8 +25169,9 @@ def generate_ad_launch_ai_image(payload: dict[str, Any], actor: dict[str, Any]) 
     if use_sync_api:
         import requests
 
-        auth_key = chatgpt2api_auth_key()
-        endpoint = f"{chatgpt2api_base_url()}/images/generations"
+        sync_node = chatgpt2api_sync_image_node(model)
+        auth_key = text(sync_node.get("authKey"))
+        endpoint = f"{text(sync_node.get('baseUrl'))}/images/generations"
         headers = {"Authorization": f"Bearer {auth_key}", "Content-Type": "application/json"}
         timeout = int(number(os.environ.get("CHATGPT2API_IMAGE_TIMEOUT"), 300))
         for request_prompt, current_n in ai_image_request_batches(prompt, count, batch_size):
@@ -24107,8 +25270,15 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         validate_ai_image_cod_hook_prompt_length(text(fields.get("prompt")))
         prompt += "\n" + ai_image_cod_hook_policy_instruction({**fields, "size": size}, prompt)
     suite_key = normalize_ai_image_suite_key(fields.get("suiteKey"))
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY and not fields.get('suiteCount'):
+        saved_count = jp34_slots.saved_count(fields.get('suitePlan'))
+        if saved_count:
+            fields = {**fields, 'suiteCount': str(saved_count)}
     if suite_key == AI_IMAGE_LANDING_SUITE_KEY:
-        prompt = jp25_workbench.planning_brief(prompt, fields.get("jp25Workbench"))
+        prompt = jp25_workbench.planning_brief(
+            prompt, fields.get("jp25Workbench"),
+            page_count=normalize_ai_image_suite_count(suite_key, fields.get("suiteCount")),
+        )
     if suite_key == AI_IMAGE_RAKUTEN_SUITE_KEY:
         size = AI_IMAGE_RAKUTEN_SIZE
     provider_render_size = ai_image_provider_render_size(suite_key, size)
@@ -24129,6 +25299,10 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         suite_target_indexes = normalize_ai_image_suite_page_indexes(fields.get("suitePageIndexes"), suite_count)
         suite_brief = limited_text(fields.get("suiteBrief"), "", AI_IMAGE_SUITE_BRIEF_LIMIT)
         suite_plan = normalize_ai_image_suite_plan(fields.get("suitePlan"), suite_count)
+        if suite_key == AI_IMAGE_LANDING_SUITE_KEY and not truthy(fields.get("suiteEditSource"), False):
+            reference_mode = jp25_workbench.normalize(fields.get("jp25Workbench")).get("referenceMode", "productCopy")
+            if any(page.get("jp25ReferenceMode", "productCopy") != reference_mode for page in suite_plan):
+                raise ValueError("参考用途已改变，请先重新执行「只做方案」，再生成图片。")
         agent_execution = visual_contracts.is_agent(suite_plan)
         if agent_execution:
             visual_adapter.verify_submission(VisualAgentStore(DATA_DIR), visual_pipeline.owner_key(actor), suite_plan,
@@ -24151,9 +25325,10 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                 missing_text = ",".join(str(page) for page in company_prompt_status["missingPages"][:12])
                 if len(company_prompt_status["missingPages"]) > 12:
                     missing_text += ",…"
-                suite_label = "日本产品落地页25图" if suite_key == AI_IMAGE_LANDING_SUITE_KEY else ai_image_suite_label(suite_key, suite_count)
+                suite_label = ai_image_suite_label(suite_key, suite_count)
+                prompt_kind = "完整提示词" if any(jp25_continuous.active(p) for p in suite_plan) else "互不重复的七层Prompt"
                 raise ValueError(
-                    f"{suite_label}正在等待线上AI完成全部互不重复的七层Prompt；"
+                    f"{suite_label}正在等待线上AI完成全部{prompt_kind}；"
                     f"当前 {company_prompt_status['readyCount']}/{suite_count} 页，待完成页：{missing_text or '全部'}。"
                     "本次生图提交已暂停，请重新执行导演策划。"
                 )
@@ -24171,6 +25346,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             has_style_anchor=has_style_anchor,
             country=suite_country,
             suite_count=suite_count,
+            jp25_workbench_settings=fields.get("jp25Workbench") if suite_key == AI_IMAGE_LANDING_SUITE_KEY else None,
         )
         if suite_key in AI_IMAGE_COD_COUNTRY_SUITE_KEYS and not truthy(fields.get("suiteEditSource"), False):
             require_ai_image_cod_source_coverage(suite_pages, prompt, suite_brief, suite_key)
@@ -24214,6 +25390,9 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         if key == "image" or key.startswith("reference")
     ]
     reference_bindings = normalize_ai_image_reference_bindings(fields.get("referenceBindings"), len(reference_items))
+    jp25_text_design = suite_key == AI_IMAGE_LANDING_SUITE_KEY and jp25_workbench.normalize(fields.get("jp25Workbench")).get("referenceMode") == "textDesign"
+    if jp25_text_design:
+        reference_bindings = jp25_workbench.design_reference_bindings(reference_bindings, len(reference_items), fields.get("jp25Workbench"))
     agent_uploads = {}
     if agent_execution and not truthy(fields.get('suiteEditSource'), False):
         agent_uploads = {id(item): read_ai_image_upload(item, '参考图') for item in reference_items}
@@ -24235,7 +25414,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         # plan (and reintroduce old badge copy) instead of making the requested small correction.
         reference_items = [reference_items[-1]] if reference_items else []
         reference_bindings = []
-    elif suite_key and not agent_execution:
+    elif suite_key and not agent_execution and not jp25_text_design:
         reference_items, reference_bindings = filter_ai_image_suite_generation_reference_items(
             reference_items,
             reference_bindings,
@@ -24251,7 +25430,9 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             f"{page_prompt}\n{cod_binding_instruction}\n{cod_role_rule}"
             for page_prompt in page_prompts
         ]
-    if not reference_items:
+    aplus_text_design = suite_key == AI_IMAGE_AMAZON_APLUS_SUITE_KEY and any(
+        p.get('aplus',{}).get('enabled') and p['aplus'].get('referenceMode') == 'textDesign' for p in suite_pages)
+    if not reference_items and not ((jp25_text_design or aplus_text_design) and not truthy(fields.get("suiteEditSource"))):
         raise ValueError("请先上传参考图片")
     if template_key == AI_IMAGE_VIRTUAL_TRY_ON_TEMPLATE_KEY:
         mode = "compose"
@@ -24277,6 +25458,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
     # bytes; a second read would submit an empty image for real multipart uploads.
     reference_images = [agent_uploads[id(item)] if id(item) in agent_uploads
                         else read_ai_image_upload(item, "参考图") for item in reference_items]
+    prompt_agent_ticket = prompt_agent.verify_ticket(VisualAgentStore(DATA_DIR), actor, fields, prompt, reference_images) if fields.get('promptAgentTicket') else None
     if agent_execution and not truthy(fields.get('suiteEditSource'), False):
         image_map = {hashlib.sha256(img[1]).hexdigest(): img for img in reference_images}
         for page_index, page in enumerate(suite_pages):
@@ -24312,14 +25494,15 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             fields.get("productReferenceIndexes"),
             len(reference_images),
         )
-    if suite_key == AI_IMAGE_LANDING_SUITE_KEY and reference_bindings and not truthy(fields.get("suiteEditSource")):
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY and reference_bindings and not truthy(fields.get("suiteEditSource")) and not jp25_text_design:
         binding_instruction = ai_image_virtual_styling_binding_instruction(reference_bindings)
         topology_instruction = ai_image_jp_generation_reference_topology_instruction(reference_bindings)
         page_prompts = [
+            page_prompt if jp25_render.PHOTOGRAPHER_MARKER in page_prompt else
             f"{page_prompt}\n{binding_instruction}\n{topology_instruction}\n[JP generation-reference isolation] Only the bound product, detail, usage and explicit person identity images are attached. Style-set, layout and scene bitmaps were used by the director for text analysis only and are deliberately absent. Never import clothing, pose, bag, body, text or product construction from those analysis-only references."
             for page_prompt in page_prompts
         ]
-    if suite_key == AI_IMAGE_LANDING_SUITE_KEY and reference_bindings and not truthy(fields.get("suiteEditSource")):
+    if suite_key == AI_IMAGE_LANDING_SUITE_KEY and (reference_bindings or jp25_text_design) and not truthy(fields.get("suiteEditSource")):
         # Route a compact, page-specific original set to the image provider.  The
         # director and renderer now see the same source contract instead of all
         # uploaded garments on every page.
@@ -24331,8 +25514,6 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                 max_images=4,
                 include_style=False,
             )
-            if not selected_indexes:
-                continue
             page_reference_images_by_index[page_index] = [
                 reference_images[source_index - 1]
                 for source_index in selected_indexes
@@ -24347,14 +25528,13 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                 max_images=4,
                 include_style=False,
             )
-            if not selected_indexes:
-                return page_prompt
             routed = ai_image_jp25_remap_reference_indexes(page_prompt, selected_indexes)
             return routed + "\n" + ai_image_jp25_page_reference_contract(
                 suite_pages[page_index] if 0 <= page_index < len(suite_pages) else {},
                 reference_images,
                 reference_bindings,
                 selected_indexes,
+                compact=jp25_render.PHOTOGRAPHER_MARKER in routed,
             )
 
         # Keep the full suite prompt list aligned for recovery/material metadata;
@@ -24365,8 +25545,12 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             route_jp25_prompt(page_index, page_prompt)
             for page_index, page_prompt in zip(suite_target_indexes, page_prompts)
         ]
+    if suite_key == AI_IMAGE_AMAZON_APLUS_SUITE_KEY and any(p.get('aplus') for p in suite_pages) and not truthy(fields.get('suiteEditSource')):
+        for page_index in suite_target_indexes:
+            page_reference_images_by_index[page_index] = aplus_workbench.route(
+                suite_pages[page_index], reference_images, fields.get('aplusWorkbench'))
     single_prompt_blueprint: dict[str, Any] = {}
-    if not suite_key and template_key != "codHook" and not atelier_spec and not hook_product_analysis and shared_ai_director_open_prompts_enabled():
+    if not suite_key and template_key != "codHook" and not atelier_spec and not hook_product_analysis and truthy(fields.get("useDirector"), True) and shared_ai_director_open_prompts_enabled():
         prompt, single_prompt_blueprint = enhance_single_ai_image_prompt_with_open_prompts(
             prompt,
             template_key,
@@ -24417,7 +25601,10 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
     prompt_skill_runtime: dict[str, Any] = {}
     prompt_compilation_meta: list[dict[str, Any]] = []
     suite_render_prompts = list(suite_all_page_prompts)
-    if use_linkfox_prompt_skill:
+    new_aplus_plan = bool(suite_pages and all(p.get('aplus',{}).get('version') == aplus_workbench.VERSION for p in suite_pages))
+    if new_aplus_plan:
+        use_linkfox_prompt_skill = False
+    if use_linkfox_prompt_skill and not new_aplus_plan:
         prompt_skill_runtime = require_linkfox_cloth_skill_runtime()
         if is_acore_image_model(model):
             model = chatgpt2api_default_image_model()
@@ -24485,6 +25672,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                     page_indexes=dispatch_page_indexes or None,
                     suite_run_id=suite_run_id,
                     node_affinity_key=suite_run_id if suite_key == AI_IMAGE_LANDING_SUITE_KEY else "",
+                    **({"single_submission": True} if fields.get("robotProjectId") else {}),
                 )
             if isinstance(task_result, dict):
                 outputs = task_result.get("outputs") if isinstance(task_result.get("outputs"), list) else []
@@ -24523,8 +25711,9 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
     if use_sync_api:
         import requests
 
-        auth_key = chatgpt2api_auth_key()
-        endpoint = f"{chatgpt2api_base_url()}/images/edits"
+        sync_node = chatgpt2api_sync_image_node(model)
+        auth_key = text(sync_node.get("authKey"))
+        endpoint = f"{text(sync_node.get('baseUrl'))}/images/edits"
         headers = {"Authorization": f"Bearer {auth_key}"}
         timeout = int(number(os.environ.get("CHATGPT2API_IMAGE_TIMEOUT"), 300))
         for batch_position, (request_prompt, current_n) in enumerate(
@@ -24555,7 +25744,14 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                 mask_filename, mask_data, mask_mime = mask_image
                 upload_files.append(("mask", (mask_filename, mask_data, mask_mime)))
             try:
-                response = image_cancellation.post(requests,endpoint, headers=headers, data=form_data, files=upload_files, timeout=timeout)
+                if (jp25_text_design or aplus_text_design) and not upload_files:
+                    endpoint = f"{text(sync_node.get('baseUrl'))}/images/generations"
+                    request_body = {**form_data, "n": current_n,
+                                    "has_human": ai_image_prompt_has_human(request_prompt)}
+                    response = image_cancellation.post(requests,endpoint, headers=headers, json=request_body, timeout=timeout)
+                else:
+                    endpoint = f"{text(sync_node.get('baseUrl'))}/images/edits"
+                    response = image_cancellation.post(requests,endpoint, headers=headers, data=form_data, files=upload_files, timeout=timeout)
             except requests.Timeout as exc:
                 log_ai_image_error("edit-timeout", {"endpoint": endpoint, "mode": mode, "count": current_n, "references": len(reference_images), "mask": bool(mask_image), "timeout": timeout})
                 raise ValueError(f"图生图服务响应超时：已等待 {timeout} 秒，请稍后重试或减少生成数量") from exc
@@ -24605,7 +25801,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             suite_generation_meta = []
             suite_summary = {"requested": suite_count, "attempted": count, "succeeded": len(images[:count]), "running": 0, "failed": 0, "partial": len(images[:count]) < count, "timedOut": False}
         precise_typography = ai_image_programmatic_typography_enabled(suite_key, suite_country)
-        if precise_typography or not ai_image_remote_outputs_ready(images[:count]):
+        if (precise_typography or not ai_image_remote_outputs_ready(images[:count])) and not new_aplus_plan:
             images = normalize_ai_image_suite_images(images[:count], size)
         if precise_typography and images:
             images, typography_meta = apply_ai_image_suite_typography(
@@ -24621,6 +25817,13 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         images = normalize_ai_image_cod_hook_strip_images(images[:count], size)
     if atelier_spec and images and not ai_image_remote_outputs_ready(images[:count]):
         images = normalize_ai_image_suite_images(images[:count], size)
+    region_edit_meta = {}
+    if prompt_agent_ticket and prompt_agent_ticket.get('source') == 'design-robot-region-edit' and images:
+        composited = []
+        for candidate, _mime in images[:count]:
+            output, region_edit_meta = robot_studio.composite(reference_images[0][1], reference_images[1][1], candidate)
+            composited.append((output, 'image/png'))
+        images = composited
     if images:
         materials, preview_urls = save_ai_image_outputs(images[:count], prompt, model, quality, size)
     elif suite_key:
@@ -24630,6 +25833,13 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
     source_mode = {"edit": "reference_edit", "inpaint": "inpaint", "compose": "multi_reference"}.get(mode, "reference_edit")
     for material in materials:
         material["sourceMode"] = source_mode
+        if region_edit_meta:
+            material.update(region_edit_meta)
+            material['regionEditId'] = prompt_agent_ticket['editId']
+        if prompt_agent_ticket:
+            material.update({'promptSource': prompt_agent_ticket.get('source', 'apparel-prompt-agent'), 'promptAgentSessionId': prompt_agent_ticket['sessionId'],
+                             'promptAgentPage': prompt_agent_ticket['page'], 'promptAgentSpecHash': prompt_agent_ticket['specHash'],
+                             'promptAgentPromptHash': prompt_agent_ticket['promptHash']})
         if use_acore:
             material.update({"source": "giikin-acore", "provider": "acore", "providerModel": acore_image_model_name(model)})
         if use_linkfox_prompt_skill:
@@ -24646,7 +25856,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                 }
             )
         material["referenceCount"] = len(reference_images)
-        material["maskUsed"] = bool(mask_image)
+        material["maskUsed"] = bool(mask_image) or bool(region_edit_meta)
         material["generationProfile"] = generation_profile
         if single_prompt_blueprint:
             material["singlePromptBlueprint"] = single_prompt_blueprint
@@ -24669,11 +25879,14 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
                     material["jp25Revision"] = revision
                 material_prompt = text(material.get("prompt"))
                 material["promptSource"] = (
-                    "remote-seven-layer"
-                    if "[COMPANY AI-AUTHORED SEVEN-LAYER PROMPT" in material_prompt
+                    "remote-continuous-director" if jp25_continuous.active(effective) else
+                    "remote-seven-layer" if "[COMPANY AI-AUTHORED SEVEN-LAYER PROMPT" in material_prompt
+                    or "[AUTHORED PHOTOGRAPH AND LAYOUT]" in material_prompt
                     else "local-previsualization"
                 )
-                material["companyPromptPage"] = material["promptSource"] == "remote-seven-layer"
+                material["companyPromptPage"] = material["promptSource"] in {"remote-seven-layer", "remote-continuous-director"}
+                material["referenceCount"] = len(page_reference_images_by_index.get(
+                    int(material["suitePage"]) - 1, reference_images))
                 if f"[JP25 EDITORIAL FINISH {jp25_art_direction.VERSION}]" in material_prompt:
                     material["jp25DesignVersion"] = jp25_art_direction.VERSION
         for material, generation_meta in zip(materials, suite_generation_meta):
@@ -24696,6 +25909,12 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
             )
         for material, typography in zip(materials, typography_meta):
             material.update(typography)
+        if new_aplus_plan:
+            for material, page_index in zip(materials, suite_page_indexes):
+                contract=suite_pages[page_index]['aplus']
+                material.update({'aplusPlanKey':contract['planKey'],'aplusVersion':aplus_workbench.VERSION,
+                    'referenceCount':len(contract['references']),'promptSource':'remote-aplus-director',
+                    'aplusCopy':contract['copy'],'aplusReferenceIndexes':contract['references']})
         if hero_selection and materials:
             materials[0]["heroSelection"] = hero_selection
         pixel_width, pixel_height = ai_image_size_dimensions(size)
@@ -24733,7 +25952,7 @@ def generate_ad_launch_ai_image_edit(fields: dict[str, Any], files: dict[str, An
         "requestedCount": count,
         "returnedCount": len(materials),
         "referenceCount": len(reference_images),
-        "maskUsed": bool(mask_image),
+        "maskUsed": bool(mask_image) or bool(region_edit_meta),
         "mode": mode,
         "suiteKey": suite_key,
         "suiteRunId": suite_run_id,
@@ -24897,6 +26116,8 @@ def compact_ai_image_job_for_storage(job: dict[str, Any]) -> dict[str, Any]:
             "atelierProjectId", "atelierRevision", "atelierPageNumber",
             "atelierFingerprint", "atelierRequestKey", "atelierQueueId",
             "atelierOwner", "atelierOutcomeUncertain",
+            "robotProjectId", "robotOutcomeUncertain",
+            "promptAgentTicket",
         )
         if key in payload and payload[key] not in (None, "", [], {})
     }
@@ -25099,7 +26320,8 @@ def run_ai_image_job(job_id: str) -> None:
             hook_analysis = deepcopy((_AI_IMAGE_JOBS.get(job_id) or {}).get("productAnalysis") or {})
         if hook_analysis.get("status") == "analyzing":
             hook_analysis.update({"status": "failed", "message": "产品图片识别未完成，本次尚未提交生图。"})
-        uncertain = bool(payload_snapshot.get("atelierProjectId") and re.search(
+        no_remote_submission = '[IMAGE_NODES_UNAVAILABLE]' in message and bool(payload_snapshot.get('robotProjectId') or payload_snapshot.get('atelierProjectId'))
+        uncertain = bool(not no_remote_submission and (payload_snapshot.get("atelierProjectId") or payload_snapshot.get('robotProjectId')) and re.search(
             r"超时|timeout|timed out|connection|连接|reset|stream|HTTP\s*50[234]|仍在远端", message, re.IGNORECASE))
         log_ai_image_error(
             "background-job-failed",
@@ -25107,7 +26329,7 @@ def run_ai_image_job(job_id: str) -> None:
         )
         try:
             if uncertain:
-                payload_snapshot["atelierOutcomeUncertain"] = True
+                payload_snapshot['robotOutcomeUncertain' if payload_snapshot.get('robotProjectId') else 'atelierOutcomeUncertain'] = True
                 message += "；提交结果尚未确认，请先核实供应商结果，系统不会自动再次提交。"
             update_ai_image_job(job_id, {"status": "error", "message": "远端生图任务失败", "error": message,
                                          **({"productAnalysis": hook_analysis} if hook_analysis else {}),
@@ -25156,15 +26378,15 @@ def resume_ai_image_jobs(*, prune_expired: bool = True) -> dict[str, int]:
             if job_id in _AI_IMAGE_JOB_THREADS or text(job.get("status")) not in {"queued", "running"}:
                 continue
             payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
-            if payload.get("atelierProjectId"):
+            if payload.get("atelierProjectId") or payload.get('robotProjectId'):
                 user = find_user(load_board(), text(job.get("owner")))
                 if not user or not user.get("active", True) or not can_use_ai_image(user):
                     job.update(status="error", updatedAt=now_iso(), error="原账号已停用或没有AI权限，未恢复该生图任务。")
                     continue
-            if job.get("status") == "running" and payload.get("atelierProjectId"):
+            if job.get("status") == "running" and (payload.get("atelierProjectId") or payload.get('robotProjectId')):
                 # We cannot prove whether an interrupted upstream call already
                 # produced a billable image. Never replay it automatically.
-                payload["atelierOutcomeUncertain"] = True
+                payload['robotOutcomeUncertain' if payload.get('robotProjectId') else 'atelierOutcomeUncertain'] = True
                 job.update({
                     "status": "error", "payload": payload,
                     "updatedAt": now_iso(),
@@ -25274,7 +26496,7 @@ def get_ai_image_job(job_id: Any, actor: dict[str, Any]) -> dict[str, Any]:
             **({"productAnalysis": deepcopy(job["productAnalysis"])} if isinstance(job.get("productAnalysis"), dict) else {}),
         }
     if status == "error":
-        uncertain = truthy((job.get("payload") or {}).get("atelierOutcomeUncertain"), False)
+        uncertain = truthy((job.get("payload") or {}).get("atelierOutcomeUncertain"), False) or truthy((job.get("payload") or {}).get('robotOutcomeUncertain'), False)
         return {
             "ok": False,
             "error": text(job.get("error"), "远端生图任务失败"),

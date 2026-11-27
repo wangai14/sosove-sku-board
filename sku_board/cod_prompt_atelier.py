@@ -30,13 +30,14 @@ from .cod_prompt_contract import (
 )
 from .cod_prompt_quality import assess, finalize_report, input_fingerprint, normalize_ai_issues
 from .cod_prompt_brief import planning_form, QUALITY_DIRECTION
+from .cod_prompt_sales import normalize_plan, confirm_plan, confirmed_direction, planning_messages
 
 _LOCK = threading.RLock()
 _RUNS: dict[str, tuple[str, str, int]] = {}
 _BATCH_SIZE = 5
 _HOOK_BATCH_SIZE = 12
 _REFERENCE_ROLES = frozenset({"product", "detail", "person", "usage", "layout"})
-_ACTIVE_STATUSES = frozenset({"planning", "generating", "reviewing"})
+_ACTIVE_STATUSES = frozenset({"planning", "generating", "reviewing", "sales_planning"})
 _PUBLIC_MATERIAL_FIELDS = frozenset(
     {
         "id", "name", "type", "mime", "size", "source", "storage", "model",
@@ -157,7 +158,7 @@ def _snapshot(document: dict[str, Any], revision: Any = None) -> dict[str, Any]:
             ],
         }
     )
-    result["sharedExecutionRequirements"] = shared_execution_requirements(version["form"], version["references"])
+    result["sharedExecutionRequirements"] = shared_execution_requirements(version["form"], version["references"], version.get("salesPlan"))
     for reference in result["references"]:
         reference["previewUrl"] = (
             f"/api/sku-board/cod-atelier/projects/{document['id']}/references/"
@@ -501,6 +502,7 @@ def _messages(version: dict[str, Any], pages: list[dict[str, Any]] | None = None
     )
     context: dict[str, Any] = {
         "form": planning_form(form), "references": version["references"],
+        "confirmedSalesDirection": confirmed_direction(version.get("salesPlan")),
         "expectedPageCount": _total(form), "mainCount": form["main"], "detailCount": form["detail"],
     }
     if pages is None:
@@ -563,6 +565,10 @@ def _messages(version: dict[str, Any], pages: list[dict[str, Any]] | None = None
             "Do not add generic slogans, unrelated benefits, long paragraphs, invented specifications, prices, certifications, reviews or medical outcomes. "
             "Return every requested page, and no pages outside this batch."
         )
+    prompt += (" Follow confirmedSalesDirection when present: keep the chosen main sales proposition throughout, "
+               "use the selected headline for the hero page and assign selected main benefits to distinct pages. "
+               "Do not repeat the same slogan on every page; use different evidence/scenes/questions. "
+               "Never use unselected candidate claims or reinterpret a technical connection as a device upgrade. ")
     user_text = prompt + "\nCURRENT_PRODUCT_DATA_JSON:\n" + json.dumps(context, ensure_ascii=False)
     content: Any = user_text
     if image_url:
@@ -575,6 +581,7 @@ def _hook_messages(version: dict[str, Any], sources: list[dict[str, Any]]) -> li
     context = {"form": effective_form, "masterPrompt": version["masterPrompt"], "requestedHookSources": [
         {**source, "source": effective_form["points"][source["sourcePointIndex"] - 1]} for source in sources
     ]}
+    context["confirmedSalesDirection"] = confirmed_direction(version.get("salesPlan"))
     context["repairFindings"] = [item for item in version.get("_repairIssues", []) if item.get("field") == "hooks"
                                 and (not item.get("sourcePointIndex") or
                                      item["sourcePointIndex"] in {source["sourcePointIndex"] for source in sources})]
@@ -818,6 +825,10 @@ def _generation_worker(owner: str, project_id: str, revision: int, run_id: str, 
             if isinstance(raw, dict) and not str(raw.get("masterPrompt") or "").strip():
                 raw["masterPrompt"] = _fallback_master_prompt(version["form"])
             planned = normalize_outline(raw, version["form"], allow_empty_hooks=True, allow_incomplete_pages=True)
+            direction = confirmed_direction(version.get("salesPlan"))
+            chosen_title = next((item["local"] for item in direction.get("selected", []) if item["group"] == "headlines"), "")
+            if chosen_title:
+                planned["outline"][0]["headline"] = chosen_title
             with _LOCK:
                 active = _active_document(owner, project_id, revision, run_id)
                 if not active:
@@ -909,7 +920,9 @@ def _generation_worker(owner: str, project_id: str, revision: int, run_id: str, 
                         raise ValueError("AI 返回了多余或重复的页面编号")
                     seen.add(page_number)
                     page = normalize_page(raw, expected[page_number], version["form"])
-                    page["executionPrompt"] = compile_execution_prompt(version["form"], version["masterPrompt"], page, version["references"])
+                    if page_number == 1 and confirmed_direction(version.get("salesPlan")):
+                        page["headline"] = expected[page_number]["headline"]
+                    page["executionPrompt"] = compile_execution_prompt(version["form"], version["masterPrompt"], page, version["references"], version.get("salesPlan"))
                     page["promptSource"] = "ai"
                     valid_pages.append(page)
                 except (ValueError, TypeError, KeyError) as exc:
@@ -965,6 +978,94 @@ def _generation_worker(owner: str, project_id: str, revision: int, run_id: str, 
             _RUNS.pop(run_id, None)
 
 
+def _sales_worker(owner: str, project_id: str, revision: int, run_id: str, settings: dict[str, Any]) -> None:
+    try:
+        with _LOCK:
+            active = _active_document(owner, project_id, revision, run_id)
+            if not active:
+                return
+            _document, current = active
+            version = copy.deepcopy(current)
+            originals = [(item["name"], _reference_bytes(owner, project_id, item), item["mime"]) for item in version["references"]]
+        image_url = ""
+        if originals and settings.get("visionEnabled"):
+            sheet = _backend().ai_director_reference_contact_sheet(originals, max_images=12)
+            image_url = _backend().ai_director_reference_data_url(sheet)
+        content, latency = _backend().invoke_ai_director_chat(settings, planning_messages(planning_form(version["form"]), version["references"], image_url))
+        # Do not accept a nested fragment of a truncated response as a whole plan.
+        plan = normalize_plan(_parse_director_json(content), version["form"], version["fingerprint"])
+        with _LOCK:
+            active = _active_document(owner, project_id, revision, run_id)
+            if not active:
+                return
+            document, current = active
+            current.update(salesPlan=plan, status="sales_ready", error="", _runId="", updatedAt=_now())
+            current["progress"]["stage"] = "sales_ready"
+            _record_director(current, _director_metadata(settings, "sales", latency))
+            _write(owner, document)
+    except Exception as exc:
+        with _LOCK:
+            active = _active_document(owner, project_id, revision, run_id)
+            if active:
+                document, current = active
+                current.update(status="error", error=_safe_error(exc, settings), _runId="", updatedAt=_now())
+                current["salesPlan"]["status"] = "error"
+                current["progress"]["stage"] = "sales_failed"
+                _record_director(current, _director_metadata(settings, "sales", status="error"))
+                _write(owner, document)
+    finally:
+        with _LOCK:
+            _RUNS.pop(run_id, None)
+
+
+def plan_sales(project_id: str, payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    owner, project_id = _owner(actor), _project_id(project_id)
+    settings = _director_settings()
+    settings.update(_jsonObject=True, _disableThinking=True, _reasoningEffort="low")
+    with _LOCK:
+        document = _read(owner, project_id)
+        _recover_orphans(document)
+        current = _current_version(document, payload.get("revision"))
+        if current["status"] in _ACTIVE_STATUSES:
+            raise ValueError("请等待或停止当前任务后再策划")
+        if sum(1 for active_owner, _project, _revision in _RUNS.values() if active_owner == owner) >= 2:
+            raise ValueError("当前账号已有两个 AI 请求运行中，请稍后重试")
+        current = _append(document, _draft(current["form"], current["references"]))
+        run_id = uuid.uuid4().hex
+        current.update(status="sales_planning", salesPlan={"status": "planning"}, _runId=run_id,
+                       director={"model": settings["model"], "requestedModel": settings["model"], "status": "running", "stage": "sales"})
+        current["progress"]["stage"] = "sales"
+        _RUNS[run_id] = (owner, project_id, current["revision"])
+        _write(owner, document)
+        result = {"ok": True, "project": _snapshot(document)}
+        worker = threading.Thread(target=_sales_worker, args=(owner, project_id, current["revision"], run_id, settings), daemon=True)
+        try:
+            worker.start()
+        except Exception:
+            _RUNS.pop(run_id, None)
+            current.update(status="error", error="无法启动销售策划，请重试", _runId="")
+            current["salesPlan"]["status"] = "error"
+            _write(owner, document)
+            raise
+        return result
+
+
+def confirm_sales(project_id: str, payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    owner, project_id = _owner(actor), _project_id(project_id)
+    with _LOCK:
+        document = _read(owner, project_id)
+        current = _current_version(document, payload.get("revision"))
+        selection = confirm_plan(current.get("salesPlan") or {}, payload.get("selection"), fingerprint(current["form"], current["references"]))
+        plan = copy.deepcopy(current["salesPlan"])
+        plan.update(status="confirmed", selection=selection, confirmedAt=_now())
+        next_version = _draft(current["form"], current["references"])
+        next_version.update(salesPlan=plan, status="sales_confirmed", director=copy.deepcopy(current["director"]))
+        next_version["progress"]["stage"] = "sales_confirmed"
+        _append(document, next_version)
+        _write(owner, document)
+        return {"ok": True, "project": _snapshot(document)}
+
+
 def start_generation(project_id: str, payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
     owner, project_id = _owner(actor), _project_id(project_id)
     mode = payload.get("mode", "fresh")
@@ -975,6 +1076,8 @@ def start_generation(project_id: str, payload: dict[str, Any], actor: dict[str, 
         document = _read(owner, project_id)
         _recover_orphans(document)
         current = _current_version(document, payload.get("revision"))
+        if current.get("salesPlan") and current["salesPlan"].get("status") != "confirmed":
+            raise ValueError("请先选定并确认销售策划，再生成图片提示词")
         if mode == "resume" and (current["status"] == "complete" or current.get("_runId") in _RUNS):
             return {"ok": True, "project": _snapshot(document)}
         if sum(1 for active_owner, _project, _revision in _RUNS.values() if active_owner == owner) >= 2:
@@ -1030,7 +1133,10 @@ def start_generation(project_id: str, payload: dict[str, Any], actor: dict[str, 
             current = _append(document, next_version)
         elif mode == "fresh":
             _stop_version(current, "已重新生成新版本，旧任务不再写入。")
-            current = _append(document, _draft(current["form"], current["references"]))
+            next_version = _draft(current["form"], current["references"])
+            if current.get("salesPlan"):
+                next_version["salesPlan"] = copy.deepcopy(current["salesPlan"])
+            current = _append(document, next_version)
         else:
             # A resumed version fills all gaps, including after an interrupted page rewrite.
             current.pop("_pageNumber", None)
@@ -1088,7 +1194,7 @@ def edit_page(project_id: str, payload: dict[str, Any], actor: dict[str, Any]) -
         if not page:
             raise ValueError("该页尚未生成，请先继续生成。")
         page["modelPrompt"] = prompt
-        page["executionPrompt"] = compile_execution_prompt(current["form"], current["masterPrompt"], page, current["references"])
+        page["executionPrompt"] = compile_execution_prompt(current["form"], current["masterPrompt"], page, current["references"], current.get("salesPlan"))
         page["promptSource"] = "manual"
         page["editedAt"] = _now()
         next_version["materials"] = [item for item in next_version["materials"] if item.get("page") != page_number]

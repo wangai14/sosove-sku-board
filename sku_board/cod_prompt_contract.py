@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from .cod_prompt_brief import localized_direction
+from .cod_prompt_sales import BRIEF_FIELDS, execution_direction
 
 
 MARKETS = {"JP": ("日本", "日文"), "KR": ("韩国", "韩文"), "US": ("美国", "英文"), "DE": ("德国", "德文")}
@@ -68,6 +69,7 @@ def normalize_form(raw: Any) -> dict[str, Any]:
     promos = raw.get("promotions") if isinstance(raw.get("promotions"), dict) else {}
     return {
         "product": _text(raw.get("product"), "当前商品名称", 320, True),
+        **{key: _text(raw.get(key), key, limit) for key, limit in BRIEF_FIELDS.items() if raw.get(key)},
         "market": market, "intensity": intensity,
         "main": _integer(raw.get("main", 15), "主图数量", 1, 30),
         "detail": _integer(raw.get("detail", 22), "详情数量", 1, 40),
@@ -279,7 +281,7 @@ def normalize_page(raw: Any, outline_entry: dict[str, Any], form: dict[str, Any]
     return result
 
 
-def shared_execution_requirements(form: dict[str, Any], references: list[dict[str, Any]]) -> str:
+def shared_execution_requirements(form: dict[str, Any], references: list[dict[str, Any]], sales_plan: dict[str, Any] | None = None) -> str:
     """Shared delivery rules, included once in compact whole-suite exports."""
     reference_map = "; ".join(f"Image {i}={ref.get('role', 'auto')}" for i, ref in enumerate(references, 1))
     offer = {key: form.get(key, "") for key in ("discount", "salePrice", "codText", "deadline") if form.get(key)}
@@ -296,6 +298,9 @@ def shared_execution_requirements(form: dict[str, Any], references: list[dict[st
     )
     lines = [
         "[Delivery requirements]",
+        execution_direction(sales_plan),
+        "[Audience and usage] " + json.dumps({key: form[key] for key in ("audience", "ageRange", "useScenes") if form.get(key)}, ensure_ascii=False)
+        if any(form.get(key) for key in ("audience", "ageRange", "useScenes")) else "",
         f"当前唯一商品：{form['product']}。画布严格为{form['size']}，设计铺满四边，保留可读安全边距，不留下未完成的空白区域。",
         f"目标市场：{MARKETS[form['market']][0]}；可见文案只使用自然{MARKETS[form['market']][1]}。只表现本页指定主题，保留总控的统一配色和当前页构图。",
         "[User art direction] " + localized_direction(form["style"], form["market"]) if form.get("style") else "配色与镜头遵循本次AI总控和当前商品，保持整套视觉一致。",
@@ -365,7 +370,7 @@ def _execution_guardrails(form: dict[str, Any], page: dict[str, Any], references
     return "\n".join(lines)
 
 
-def compile_execution_prompt(form: dict[str, Any], master: str, page: dict[str, Any], references: list[dict[str, Any]]) -> str:
+def compile_execution_prompt(form: dict[str, Any], master: str, page: dict[str, Any], references: list[dict[str, Any]], sales_plan: dict[str, Any] | None = None) -> str:
     """Canonical single-page export/provider text with AI creative preserved."""
     master = _text(master, "总控Prompt", 8000, True)
     local = _text(page.get("modelPrompt"), "逐页Prompt", 5000, True)
@@ -374,7 +379,7 @@ def compile_execution_prompt(form: dict[str, Any], master: str, page: dict[str, 
         f"[Atelier page {page_number}/{form['main'] + form['detail']}] 直接生成这一页的一张完整静态电商图，不生成整套缩略图、动画、视频或网页截图。",
         "[AI suite master — preserved verbatim]", master,
         "[AI current page — preserved verbatim]", local,
-        shared_execution_requirements(form, references),
+        shared_execution_requirements(form, references, sales_plan),
         _execution_guardrails(form, page, references),
     ])
     if len(result) > MAX_PROMPT:

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SOSOVE · 视觉设计机器人</title>
+  <link rel="icon" href="/static/assets/sosove-logo.jpeg">
+  <link rel="stylesheet" href="/static/visual-director.css?v=20261026-render-live-repair-v3">
+  <link rel="stylesheet" href="/static/robot-studio.css?v=20261023-r1">
+  <link rel="stylesheet" href="/static/visual-director-workspace.css?v=20261026-analysis-report-v1">
+  <link rel="stylesheet" href="/static/robot-quality-review.css?v=20261028-v1">
+  <link rel="stylesheet" href="/static/visual-director-theme.css?v=20261109-auto-review-v1">
+  <script src="/static/robot-studio.js?v=20261023-r1" defer></script>
+  <script src="/static/robot-knowledge.js?v=20261025-knowledge-loop-v1" defer></script>
+  <script src="/static/robot-render-queue.js?v=20261109-auto-review-v1" defer></script>
+  <script src="/static/robot-analysis-report.js?v=20261026-analysis-report-v1" defer></script>
+  <script src="/static/robot-creative-planner.js?v=20261026-buyer-led-v1" defer></script>
+  <script src="/static/visual-director.js?v=20261109-auto-review-v1" defer></script>
+</head>
+<body class="visual-workspace">
+  <a class="skip-link" href="#design-canvas">跳到设计方案</a>
+  <a class="skip-link" href="#message">跳到机器人对话</a>
+  <header class="masthead">
+    <a class="wordmark" href="/">SOSOVE<span>VISUAL DIRECTOR / 设计机器人</span></a>
+    <div class="head-actions"><span id="identity">正在读取登录状态</span><a href="/" target="_blank" rel="noopener">返回面板 / 模型设置 ↗</a></div>
+  </header>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <div class="studio">
+    <aside class="project-rail">
+      <div class="rail-title"><span>PROJECTS / 项目</span><button data-action="new" aria-label="创建新项目">＋</button></div>
+      <button class="new-project" data-action="new">新建设计对话</button>
+      <div id="history"></div>
+      <p class="rail-note">先观察，再做设计决策。<br>每张画面，都有自己的任务。</p>
+      <div id="model-note" class="model-note">使用面板已配置的多模态导演。<br>独立机器人 · 非固定34页模板</div>
+    </aside>
+    <main class="canvas" id="design-canvas" tabindex="-1">
+      <section class="canvas-heading"><div><p class="eyebrow">商品视觉设计工作台 / VISUAL DIRECTOR</p><h1 id="project-title">让每一张图，都说对一件事。</h1></div><span id="project-status" class="status-tag">新项目</span></section>
+      <section id="setup" class="setup-card">
+        <div class="section-kicker">01 / 给机器人一份真实的设计简报</div>
+        <div class="brief-grid">
+          <label class="span-2">项目 / 商品名称<input id="name" maxlength="100" placeholder="例如：日本通勤阔腿裤视觉设计"></label>
+          <label>目标市场<input id="market" value="JP" maxlength="80"></label>
+          <label>画面语言<select id="language"><option value="Japanese">日文</option><option value="English">英文</option><option value="Chinese">中文</option><option value="Korean">韩文</option><option value="German">德文</option></select></label>
+          <label>主图数量<input id="main-count" type="number" min="1" max="60" value="10"></label>
+          <label>详情图数量<input id="detail-count" type="number" min="0" max="59" value="15"></label>
+          <label>画布尺寸<select id="size"><option>1500x2000</option><option>1500x1500</option><option>970x600</option><option>1024x1536</option></select></label>
+        </div>
+        <label class="brief-text">商品事实、已确认卖点、平台和设计需求<textarea id="requirements" rows="5" maxlength="14000" placeholder="写清楚商品结构、真实卖点、目标用户、平台、人物要求和参考风格。数据、价格与认证请注明依据；未提供的项目会记录为待确认。"></textarea></label>
+        <label class="upload-area"><strong>＋ 上传产品 / 成品参考图</strong><span>1–16张，PNG / JPG / WEBP；逐张指定用途，避免把参考图当商品。</span><input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+        <div id="upload-preview" class="reference-strip"></div>
+        <div class="setup-footer"><p>创建后可连续对话、修改指定页。图片将发送至你配置的 AI 导演进行分析。</p><button class="primary" data-action="create">创建机器人项目 →</button></div>
+      </section>
+      <section id="workspace" hidden>
+        <details class="reference-desk"><summary>项目简报与参考图片 <span id="reference-count"></span></summary><p id="saved-brief" class="prose"></p><div id="saved-references" class="reference-strip"></div></details>
+        <nav class="view-tabs" aria-label="设计成果"><button data-tab="analysis" class="active">01 素材分析</button><button data-tab="style">02 全局风格</button><button data-tab="blueprint">03 逐张创意方案</button><button data-tab="pages">04 逐张提示词</button><button data-tab="results">05 生成结果</button><button data-tab="inspector">06 诊断与改图</button><button data-tab="market">07 市场搜索</button><button data-tab="knowledge">08 知识库</button></nav>
+        <div id="content"></div>
+      </section>
+    </main>
+    <aside class="conversation">
+      <div class="robot-heading"><span class="robot-avatar">V<span>•</span></span><div><strong>视觉设计机器人</strong><small>图片理解 / 创意策划 / 逐页执行</small></div><button data-action="sync" title="同步保存的进度">↻ 同步</button></div>
+      <div id="tools" class="tool-journal"></div>
+      <div id="messages" class="messages"><article class="assistant-message"><span class="message-author">VISUAL DIRECTOR</span><p>把产品和参考图交给我。我们先拆清楚图片里的事实、版式和购买疑虑，再决定每张图怎样呈现。</p><p>你可以说：“第3张换成三宫格，其他保持”“先解释你对面料的判断”。</p></article></div>
+      <div class="quick-tools"><button data-action="analyze">分析图片</button><button data-action="storyboard">逐张方案</button><button data-action="write">写选中页</button><button data-action="fill">补齐提示词</button></div>
+      <div class="composer"><label for="page-numbers">定向页码 <span>留空交给机器人判断；每轮最多3页</span></label><input id="page-numbers" placeholder="例如 1, 3, 5"><label class="sr-only" for="message">对机器人说</label><textarea id="message" rows="3" maxlength="6000" placeholder="分析这些图片，参考图哪些值得借鉴？或只修改指定页的场景、文案、构图…"></textarea><div><button data-action="retry">继续上轮</button><button class="primary" data-action="send">发送 ↗</button></div><button data-action="stop" class="stop-button" hidden>停止后续策划 · 当前工具继续保存</button><small>对话只分析和策划。确认单页或整套后，再由后台执行生图。</small></div>
+    </aside>
+  </div>
+</body>
+</html>

@@ -11,7 +11,7 @@ class PreviewTests(unittest.TestCase):
         if root not in sys.path:
             sys.path.insert(0, root)
         from sku_board import backend
-        codes = ['KR','JP','US','GB','DE','HU','PL','ES','MX','FR','CZ','TW','HK','TH','VN','MY','SG','PH','ID']
+        codes = ['KR','JP','CN','US','GB','DE','HU','PL','ES','MX','FR','CZ','TW','HK','TH','VN','MY','SG','PH','ID']
         self.assertEqual(set(codes), set(backend.AI_IMAGE_COD_COUNTRY_PROFILES))
         for code in codes:
             self.assertEqual(backend.normalize_ai_image_cod_country(code), code)

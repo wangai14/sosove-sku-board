@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict');
+const ui=require('../static/visual-director.js');
+assert.equal(typeof ui.promptRecipeCard,'function');
+assert(ui.promptRecipeCard({}).includes('后端待加载'));
+const old=ui.promptRecipeCard({promptRecipeVersion:'v1',pages:[{}]});
+assert(old.includes('历史提示词'));assert(old.includes('不会自动'));
+const card=ui.promptRecipeCard({promptRecipeVersion:'v1',pages:[{promptRecipe:{version:'v1'}},{}]});
+assert(card.includes('1/2'));assert(!card.includes('全部已升级'));
+const composition={subjectPlacement:'右侧<script>',subjectScale:'60%',crop:'头顶到鞋底',textZone:'左侧40%',headlineLines:['自然な','一着']};
+const detail=ui.compositionBlock({composition});
+assert(detail.includes('头顶到鞋底'));assert(detail.includes('左侧40%'));
+assert(detail.includes('&lt;script&gt;'));assert(!detail.includes('<script>'));
+assert(detail.includes('自然な'));assert(detail.includes('一着'));
+assert(ui.creativeBrief({page:1,composition},2).includes('头顶到鞋底'));
+assert(ui.compositionBlock({}).includes('历史方案'));
+console.log('Prompt recipe frontend: legacy status, per-page composition and escaping passed');

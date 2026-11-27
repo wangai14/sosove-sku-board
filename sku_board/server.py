@@ -18,6 +18,15 @@ from sku_board import cod_prompt_atelier, cod_prompt_render, cod_prompt_assets, 
 from sku_board.multipart import ByteFieldStorage
 
 from sku_board.backend import (
+    design_robot_create,
+    design_robot_suite_create,
+    design_robot_asset,
+    design_robot_action,
+    design_robot_reference,
+    prompt_agent_session,
+    prompt_agent_accept,
+    prompt_agent_upload,
+    archive_ai_image_knowledge,
     get_visual_agent_progress,
     sync_visual_agent_plan,
     cancel_ai_image_operation,
@@ -53,6 +62,7 @@ from sku_board.backend import (
     generate_ad_launch_ai_image_edit,
     complete_meta_oauth,
     get_ai_image_config,
+    get_ai_image_models,
     get_ai_director_settings,
     get_ai_image_job,
     import_shopline_products,
@@ -78,6 +88,7 @@ from sku_board.backend import (
     read_ai_image_output,
     reset_user_password,
     resume_ai_image_jobs,
+    resume_design_robot_queues,
     save_ai_director_settings,
     start_ai_image_health_monitor,
     start_ai_image_job,
@@ -174,6 +185,26 @@ class SkuBoardHandler(BaseHTTPRequestHandler):
         if parsed.path in {"/cod-prompt-generator", "/cod-prompt-generator.html"}:
             self.serve_static("cod-prompt-generator.html")
             return
+        if parsed.path in {"/visual-director", "/visual-director.html"}:
+            self.serve_static("visual-director.html")
+            return
+        if parsed.path.startswith(('/api/sku-board/design-robot/reference/', '/api/sku-board/design-robot/asset/')):
+            user = auth_state(self.session_token()).get('user')
+            if not user:
+                self.send_json({'ok': False, 'error': '请先登录'}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            is_asset = parsed.path.startswith('/api/sku-board/design-robot/asset/')
+            prefix = '/api/sku-board/design-robot/asset/' if is_asset else '/api/sku-board/design-robot/reference/'
+            parts = parsed.path.removeprefix(prefix).split('/')
+            try:
+                if len(parts) != 2: raise ValueError('参考图地址格式异常')
+                data, mime = design_robot_reference(parts[0], parts[1], user, asset=is_asset)
+                self.send_bytes(data, mime, cache_control='private, no-store')
+            except PermissionError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, status=HTTPStatus.FORBIDDEN)
+            except (ValueError, OSError):
+                self.send_json({'ok': False, 'error': '参考图未找到或不属于当前账号'}, status=HTTPStatus.NOT_FOUND)
+            return
         if parsed.path.startswith("/static/"):
             self.serve_static(parsed.path.removeprefix("/static/"))
             return
@@ -223,6 +254,10 @@ class SkuBoardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sku-board/ai-image-config":
             self.handle_auth_read(lambda user: get_ai_image_config(user))
             return
+        if parsed.path == "/api/sku-board/ai-image-models":
+            query = parse_qs(parsed.query)
+            self.handle_auth_read(lambda user: get_ai_image_models(user, refresh=query.get('refresh') == ['1']))
+            return
         if parsed.path == "/api/sku-board/ai-director-settings":
             self.handle_auth_read(lambda user: get_ai_director_settings(user))
             return
@@ -261,6 +296,8 @@ class SkuBoardHandler(BaseHTTPRequestHandler):
                 return
             actions = {
                 "generate": cod_prompt_atelier.start_generation,
+                "plan-sales": cod_prompt_atelier.plan_sales,
+                "confirm-sales": cod_prompt_atelier.confirm_sales,
                 "cancel": cod_prompt_atelier.cancel_generation,
                 "edit-page": cod_prompt_atelier.edit_page,
                 "render": cod_prompt_render.start_render,
@@ -343,6 +380,35 @@ class SkuBoardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/sku-board/ai-director-settings":
             self.handle_auth_mutation(lambda payload, user: save_ai_director_settings(payload, user))
+            return
+        if parsed.path == "/api/sku-board/obsidian-knowledge-archive":
+            self.handle_auth_mutation(lambda payload, user: archive_ai_image_knowledge(payload, user))
+            return
+        if parsed.path == "/api/sku-board/prompt-agent/session":
+            self.handle_auth_mutation(prompt_agent_session)
+            return
+        if parsed.path == '/api/sku-board/design-robot/create':
+            self.handle_auth_upload(design_robot_create)
+            return
+        if parsed.path == '/api/sku-board/design-robot/suite-create':
+            self.handle_auth_upload(design_robot_suite_create)
+            return
+        if parsed.path == '/api/sku-board/design-robot/asset':
+            self.handle_auth_upload(design_robot_asset)
+            return
+        if parsed.path.startswith('/api/sku-board/design-robot/'):
+            action = parsed.path.removeprefix('/api/sku-board/design-robot/')
+            if action in {'queue-preview', 'queue-start', 'queue-status', 'queue-stop', 'queue-resume', 'history', 'session', 'turn', 'suite-step', 'suite-state', 'creative-draft', 'style-save', 'prompt-recompile', 'accept', 'render', 'edit-prepare', 'edit-accept', 'edit-render', 'capabilities', 'knowledge-state', 'knowledge-refresh', 'knowledge-archive', 'knowledge-review'}:
+                self.handle_auth_mutation(lambda payload, user: design_robot_action(payload, user, action))
+                return
+        if parsed.path == "/api/sku-board/prompt-agent/accept":
+            self.handle_auth_mutation(prompt_agent_accept)
+            return
+        if parsed.path == "/api/sku-board/prompt-agent/chat":
+            self.handle_auth_upload(prompt_agent_upload)
+            return
+        if parsed.path == "/api/sku-board/prompt-agent/render":
+            self.handle_auth_upload(lambda fields, files, user: prompt_agent_upload(fields, files, user, render=True))
             return
         if parsed.path == "/api/sku-board/ai-director-test":
             self.handle_auth_mutation(lambda payload, user: test_ai_director_service(payload, user))
@@ -904,8 +970,11 @@ def run(host: str, port: int, *, skip_startup_cleanup: bool = False) -> None:
     start_ai_image_health_monitor()
     cleanup = {"removed": 0, "bytes": 0} if skip_startup_cleanup else prune_ai_image_output_files(force=True)
     recovery = resume_ai_image_jobs(prune_expired=not skip_startup_cleanup)
+    robot_queue_recovery = resume_design_robot_queues()
     queue_recovery = cod_prompt_queue.resume_queues_on_startup()
     print(f"SKU Board running at http://{host}:{port}/")
+    if robot_queue_recovery.get('resumed'):
+        print(f"Robot image queues resumed: {robot_queue_recovery['resumed']}")
     if queue_recovery.get("resumed"):
         print(f"Atelier image queues resumed: {queue_recovery['resumed']}")
     if cleanup["removed"]:

@@ -43,9 +43,43 @@ class WorkbenchTests(unittest.TestCase):
         self.assertIn("text-free page", wb.apply_prompt("base", page, {"pages": {"7": {"textFree": True}}}))
 
     def test_invalid_adjustments_are_rejected_without_silent_truncation(self):
-        for value in ('broken json', {"productNotes": "x" * 2001}, {"pages": {"26": {}}}, {"pages": []}):
+        # Page 34 is the last page of the extended layout, so out-of-range now
+        # starts at 35 rather than 26.
+        for value in ('broken json', {"productNotes": "x" * 2001}, {"pages": {"35": {}}}, {"pages": []}):
             with self.subTest(value=str(value)[:40]), self.assertRaises(ValueError):
                 wb.normalize(value)
+
+    def test_saved_text_free_edit_removes_positive_copy_instructions_before_compilation(self):
+        Fixtures = fixtures.Jp25PromptContractRegressionTests
+        brief = Fixtures.five_point_brief()
+        pages = Fixtures.attach_remote_layers(backend.build_ai_image_suite_plan(Fixtures.PRODUCT_PROMPT, brief, "1500x2000"))
+        pages[0]["visualEnhancement"]["companyPromptLayers"]["layoutAndCopy"] = 'Headline: "旧いタイトル" at top; print Japanese labels below.'
+        fields = {"prompt": Fixtures.PRODUCT_PROMPT, "mode": "edit", "model": "gpt-image-2", "size": "1500x2000",
+                  "quality": "high", "count": "1", "suiteKey": backend.AI_IMAGE_LANDING_SUITE_KEY,
+                  "suiteBrief": brief, "suitePlan": json.dumps(pages), "suitePageIndexes": "[1]",
+                  "jp25Workbench": json.dumps({"pages": {"1": {"textFree": True}}})}
+        with patch.object(backend, "chatgpt2api_image_tasks_enabled", return_value=True), patch.object(backend,
+            "generate_images_via_chatgpt2api_tasks", return_value={"outputs": [{"index": 0, "image": (image(), "image/png")}], "errors": [], "pending": [], "taskIds": [], "timedOut": False}) as generate, patch.object(
+            backend, "save_ai_image_outputs", return_value=([{"id": "fixture-image", "name": "fixture.png"}], ["fixture-preview"])), patch.object(
+            backend, "ai_image_programmatic_typography_enabled", return_value=False):
+            result = backend.generate_ad_launch_ai_image_edit(fields, {"reference0": upload(image())}, {"role": "admin"})
+        submitted = generate.call_args.kwargs["prompts"][0]
+        self.assertNotIn('Headline: "旧いタイトル"', submitted)
+        self.assertNotIn("Use the approved Japanese headline exactly", submitted)
+        self.assertIn("No visible text", submitted)
+        self.assertEqual(result["materials"][0]["suiteHeadline"], "")
+
+    def test_effective_copy_updates_all_authored_layers_without_mutating_source_facts(self):
+        page = {"page": 7, "headline": "元の見出し", "localizedSellingPointTitle": "元の見出し",
+                "focusTitle": "原始卖点", "sourcePointVerbatim": "原始卖点完整说明", "textPolicy": "requested",
+                "visualEnhancement": {"companyPromptLayers": {"layoutAndCopy": "Print 元の見出し at top",
+                                        "visualNarrative": "Real product below 元の見出し"}}}
+        original = deepcopy(page)
+        updated = wb.effective_page(page, {"pages": {"7": {"headline": "もう迷わない。"}}})
+        self.assertEqual(updated["localizedSellingPointTitle"], "もう迷わない。")
+        self.assertNotIn("元の見出し", json.dumps(updated["visualEnhancement"], ensure_ascii=False))
+        self.assertEqual(updated["sourcePointVerbatim"], "原始卖点完整说明")
+        self.assertEqual(page, original)
 
     def test_actual_dimensions_and_pixel_duplicates(self):
         data = image((1152, 1536))
@@ -100,12 +134,14 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(result["results"][0]["visualStatus"], "pass")
         self.assertIn("自然な織り感", json.dumps(model.call_args.args[1], ensure_ascii=False))
 
-    def test_planner_cache_changes_with_global_locks_not_local_page_edits(self):
+    def test_planner_cache_changes_with_global_locks_and_authored_page_edits(self):
         payload = {"prompt": "Product", "suiteBrief": "商品"}
         with patch.object(backend, "load_ai_director_settings", return_value={"model": "fixture"}):
             base = backend.ai_image_jp25_plan_singleflight_key(payload, [], [])
             self.assertNotEqual(base, backend.ai_image_jp25_plan_singleflight_key({**payload, "jp25Workbench": {"styleNotes": "暖白"}}, [], []))
-            self.assertEqual(base, backend.ai_image_jp25_plan_singleflight_key({**payload, "jp25Workbench": {"pages": {"1": {"scene": "户外"}}}}, [], []))
+            # Continuous authoring reads saved page edits, so another scene must
+            # never join the old in-flight conversation and receive stale prose.
+            self.assertNotEqual(base, backend.ai_image_jp25_plan_singleflight_key({**payload, "jp25Workbench": {"pages": {"1": {"scene": "户外"}}}}, [], []))
 
     def test_generation_receives_edits_preserves_seven_layers_and_original_refs(self):
         Fixtures = fixtures.Jp25PromptContractRegressionTests
@@ -127,7 +163,8 @@ class WorkbenchTests(unittest.TestCase):
         submitted = generate.call_args.kwargs["prompts"][0]
         self.assertIn("毎日の一着", submitted)
         self.assertIn("自然光の窓辺", submitted)
-        self.assertIn("REMOTE_PAGE_01", submitted)
+        self.assertNotIn("REMOTE_PAGE_01", submitted)
+        self.assertIn("3. Finished-photograph narrative: 自然光の窓辺", submitted)
         self.assertIn("JP25 USER-EDITED DESIGN", submitted)
         self.assertEqual(generate.call_args.kwargs["reference_images"][0][0], "fixture.png")
         self.assertEqual(result["materials"][0]["jp25Revision"], "0123456789abcdef")

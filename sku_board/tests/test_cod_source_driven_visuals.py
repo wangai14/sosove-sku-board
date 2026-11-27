@@ -44,7 +44,7 @@ class SourceDrivenTests(unittest.TestCase):
 
     def test_non_cod_versions_unchanged(self):
         self.assertEqual(backend.AI_IMAGE_RAKUTEN_PLAN_VERSION,'rakuten-fashion-commerce-v10-textfree-1500')
-        self.assertEqual(backend.AI_IMAGE_AMAZON_APLUS_PLAN_VERSION,'amazon-aplus-v8-quality-optimization')
+        self.assertEqual(backend.AI_IMAGE_AMAZON_APLUS_PLAN_VERSION,'amazon-aplus-v9-module-workbench')
 
     def test_render_guard_does_not_depend_on_mode_flag(self):
         source=Path(backend.__file__).read_text(encoding='utf-8')

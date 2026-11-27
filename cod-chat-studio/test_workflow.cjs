@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const F=require('./workflow.js');
-const marketCodes=['KR','JP','US','GB','DE','HU','PL','ES','MX','FR','CZ','TW','HK','TH','VN','MY','SG','PH','ID'];
+const marketCodes=['KR','JP','CN','US','GB','DE','HU','PL','ES','MX','FR','CZ','TW','HK','TH','VN','MY','SG','PH','ID'];
 assert.deepEqual(F.markets.map(m=>m.code),marketCodes);
 for(const country of marketCodes){
   for(const suiteKey of ['cod-country-landing-30','cod-country-detail-12']){

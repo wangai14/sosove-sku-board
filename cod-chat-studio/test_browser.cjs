@@ -26,7 +26,7 @@ const assert=require('node:assert/strict');
     await page.goto('http://127.0.0.1:8795/');
     await page.waitForFunction(()=>!document.querySelector('#suite').disabled);
     assert.equal(await page.locator('#suite option').count(),3);
-    assert.equal(await page.locator('#country option').count(),19);
+    assert.equal(await page.locator('#country option').count(),20);
     assert.equal(await page.locator('#count').inputValue(),'14');
     await page.selectOption('#suite','jp-landing-page-25');
     await page.waitForFunction(()=>document.querySelector('#count').value==='25');

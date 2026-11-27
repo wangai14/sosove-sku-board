@@ -87,11 +87,15 @@ const first=reference('first-style.png');
 assert.equal(aiImageReferenceRoleKey(first,0),'auto');
 first.role='layout';first.roleSource='manual';
 assert.equal(aiImageReferenceRoleKey(first,0),'layout');
+// Outside COD hook the first upload keeps its chosen role too (no forced product slot).
 delete first.roleScope;
-assert.equal(aiImageReferenceRoleKey(first,0),'product');
+assert.equal(aiImageReferenceRoleKey(first,0),'layout');
 conversation={templateKey:'main'};
 assert.deepEqual([0,1,2,3,4].map(aiImageDefaultReferenceRole),['product','detail','scene','person','layout']);
 conversation={templateKey:'landing',suiteKey:'jp-landing-page-25'};
+// JP25 lets the director classify every upload (a model photo may come first).
+assert.deepEqual([0,1,2,3].map(aiImageDefaultReferenceRole),['auto','auto','auto','auto']);
+conversation={templateKey:'main',suiteKey:'cod-country-landing-30'};
 assert.deepEqual([0,1,2,3].map(aiImageDefaultReferenceRole),['product','auto','auto','auto']);
 """, functions=("aiImageDefaultReferenceRole",))
 
@@ -115,7 +119,7 @@ assert.equal(bindings[0].role,'layout');assert.equal(bindings[0].roleSource,'man
 assert.equal(bindings[1].role,'auto');assert.equal(bindings[1].roleSource,'auto');
 const ordinary={...reference('C','scene','manual')};delete ordinary.roleScope;
 const oldBindings=aiImageReferenceBindings([ordinary,ordinary]);
-assert.equal(oldBindings[0].role,'product');assert.equal(oldBindings[1].role,'scene');
+assert.equal(oldBindings[0].role,'scene');assert.equal(oldBindings[1].role,'scene');
 assert.equal('roleSource' in oldBindings[1],false);
 """)
 
@@ -142,6 +146,20 @@ assert.equal(applyAiImageCodHookProductAnalysis(conversation,{productAnalysis:re
 assert.equal(conversation.referenceImages[0].role,'person');
 assert.equal(conversation.referenceImages[0].roleSource,'manual');
 assert.equal(conversation.referenceImages[1].role,'product');
+""")
+
+    def test_first_reference_role_correction_applies_in_hook_and_suites(self):
+        self.run_js("""
+for(const c of [{templateKey:'codHook'},{templateKey:'landing',suiteKey:'jp-landing-page-25'}]){
+  conversation={...c,referenceImages:[reference('first.png'),reference('second.png')]};
+  setAiImageReferenceRole('first.png','layout');
+  assert.equal(conversation.referenceImages[0].role,'layout');
+  assert.equal(conversation.referenceImages[0].roleSource,'manual');
+}
+""", functions=("setAiImageReferenceRole",), setup="""
+function normalizeAiImageReferenceRoles(items){return items;}
+function rebuildAiImagePromptFromSkill(){}
+function renderAiImageForm(){}
 """)
 
     def test_changed_uploads_or_revision_reject_stale_analysis(self):

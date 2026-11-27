@@ -6,7 +6,8 @@
     <title>SOSOVE 主推品作战看板</title>
     <link rel="icon" href="/static/assets/sosove-logo.jpeg" />
     <link rel="stylesheet" href="/static/styles.css?v=20261010-jp25-reference-role-auto" />
-    <link rel="stylesheet" href="/static/jp25-workbench.css?v=20261010-jp25-reference-role-auto" />
+    <link rel="stylesheet" href="/static/jp25-workbench.css?v=20261022-obsidian-r1" />
+    <link rel="stylesheet" href="/static/prompt-agent.css?v=20261022-r1" />
   </head>
   <body>
     <main class="app-shell">
@@ -28,6 +29,7 @@
           <button class="nav-tab" data-view="adLaunches" type="button">素材投放</button>
           <button class="nav-tab" data-view="adAnalysis" type="button">广告分析</button>
           <button class="nav-tab" data-view="aiImages" type="button">AI生图</button>
+          <a class="nav-tab" href="/visual-director" target="_blank" rel="noopener">视觉机器人</a>
           <button class="nav-tab" data-view="designTasks" type="button">客户设计任务</button>
           <button class="nav-tab" data-view="accounts" type="button">账号管理</button>
           <button class="nav-tab" data-view="metaCredentials" type="button">凭证管理</button>
@@ -856,7 +858,10 @@
               <div id="ai-image-settings-panel" class="ai-image-settings-panel" hidden>
                 <div class="ai-image-settings-row">
                   <label>模型
-                    <select id="ai-image-model"></select>
+                    <span class="ai-image-model-select-row">
+                      <select id="ai-image-model"></select>
+                      <button class="mini-btn" id="ai-image-model-refresh" type="button">刷新上游模型</button>
+                    </span>
                   </label>
                   <label>质量
                     <select id="ai-image-quality">
@@ -867,6 +872,8 @@
                     </select>
                   </label>
                 </div>
+                <p id="ai-image-model-catalog-note" class="muted" role="status" aria-live="polite">从已配置的 ChatGPT2API 读取生图型号；刷新不提交生图任务。</p>
+                <p id="ai-image-model-routing" class="muted" hidden></p>
                 <section class="ai-director-settings" id="ai-director-settings" hidden>
                   <div class="ai-director-settings-head">
                     <div>
@@ -1396,7 +1403,10 @@
     </dialog>
 
     <div id="toast" class="toast" hidden></div>
-    <script src="/static/jp25-workbench.js?v=20261010-jp25-reference-role-auto"></script>
-    <script src="/static/app.js?v=20261010-jp25-reference-role-auto"></script>
+    <script src="/static/prompt-agent.js?v=20261022-r1"></script>
+    <script src="/static/jp25-workbench.js?v=20261023-batch-r2"></script>
+    <script src="/static/aplus-workbench.js?v=20261019-source-index-r2"></script>
+    <script src="/static/robot-suite-bridge.js?v=20261024-source-role-v4"></script>
+    <script src="/static/app.js?v=20261107-upstream-models-v1"></script>
   </body>
 </html>

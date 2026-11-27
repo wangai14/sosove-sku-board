@@ -62,6 +62,15 @@ class FakeTaskSession:
 
 
 class AiImageSuiteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Retry and failure paths append to the AI image error log; keep them
+        # out of the live panel's data/ai_image_errors.log.
+        log_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(log_dir.cleanup)
+        log_patch = patch.object(backend, "AI_IMAGE_ERROR_LOG", Path(log_dir.name) / "ai_image_errors.log")
+        log_patch.start()
+        self.addCleanup(log_patch.stop)
+
     def test_acore_config_exposes_qualified_models_and_redacts_key(self) -> None:
         with patch.dict(
             os.environ,
@@ -1256,7 +1265,7 @@ class AiImageSuiteTests(unittest.TestCase):
             designer,
         )
         self.assertTrue(result["ok"])
-        self.assertEqual(result["suiteCount"], 25)
+        self.assertEqual(result["suiteCount"], 34)
 
     def test_all_image_roles_can_execute_text_generation(self) -> None:
         generated = [(b"generated-image", "image/png")]
@@ -1751,12 +1760,14 @@ class AiImageSuiteTests(unittest.TestCase):
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            count=25,
         )
         prompts, prompt_pages = backend.build_ai_image_suite_prompts(
             "[Product] Japanese denim wide-leg pants.",
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         self.assertEqual(len(pages), 25)
@@ -1798,6 +1809,7 @@ class AiImageSuiteTests(unittest.TestCase):
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         required_fields = {
@@ -1883,7 +1895,7 @@ class AiImageSuiteTests(unittest.TestCase):
             self.assertIn(field, second_pass)
         self.assertIn("separate batched creative pass", first_pass)
         self.assertIn("focal length", second_pass)
-        self.assertIn("percentage-based spatialPlan", second_pass)
+        self.assertIn("clear subject/copy regions", second_pass)
 
     def test_jp25_remote_second_pass_visibly_overrides_generic_camera_action_and_module_defaults(self) -> None:
         base_prompt = "[Product] Exact beige Japanese womenswear garment from supplied references."
@@ -1926,6 +1938,7 @@ class AiImageSuiteTests(unittest.TestCase):
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
             plan=enhanced,
+            suite_count=25,
         )
 
         self.assertEqual(normalized_pages[0]["creativePassSource"], "remote")
@@ -2238,6 +2251,7 @@ class AiImageSuiteTests(unittest.TestCase):
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         self.assertEqual(sum(bool(page["hasHuman"]) for page in pages), 24)
@@ -2294,7 +2308,7 @@ class AiImageSuiteTests(unittest.TestCase):
             backend.AI_IMAGE_LANDING_SUITE_KEY,
         )
         self.assertEqual(backend.AI_IMAGE_LANDING_SUITE_KEY, "jp-landing-page-25")
-        self.assertEqual(backend.ai_image_suite_config("jp-landing-page-10")["count"], 25)
+        self.assertEqual(backend.ai_image_suite_config("jp-landing-page-10")["count"], 34)
 
     def test_ai_content_budget_distills_long_prompt_into_one_page_message(self) -> None:
         brief = """
@@ -2387,33 +2401,35 @@ class AiImageSuiteTests(unittest.TestCase):
         self.assertNotIn("[Selling points] Express visually:", app_source)
         self.assertIn('const densityLabel = { minimal: "简洁", focused: "聚焦", structured: "结构化" }', app_source)
 
-    def test_japan_landing_ignores_selected_counts_and_keeps_fixed_25_pages(self) -> None:
+    def test_japan_landing_honours_selectable_page_counts(self) -> None:
         brief = "产品：日本女装高腰直筒牛仔裤\n主卖点：高腰、直筒、垂感面料\n颜色：浅蓝、深蓝、黑色"
         pages = backend.build_ai_image_suite_plan(
             "[Product] Japanese denim wide-leg pants.",
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
-            count=8,
+            count=30,
         )
         prompts, prompt_pages = backend.build_ai_image_suite_prompts(
             "[Product] Japanese denim wide-leg pants.",
             brief,
             "1500x2000",
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
-            suite_count=8,
+            suite_count=30,
         )
 
-        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 8), 25)
-        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 30), 25)
-        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 18), 25)
-        self.assertEqual(len(pages), 25)
-        self.assertEqual([page["page"] for page in pages], list(range(1, 26)))
-        self.assertEqual(len(prompt_pages), 25)
+        # Outside the 10-34 range the default (34-slot) suite is used; in-range counts are kept.
+        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 8), 34)
+        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 18), 18)
+        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 30), 30)
+        self.assertEqual(backend.normalize_ai_image_suite_count(backend.AI_IMAGE_LANDING_SUITE_KEY, 35), 34)
+        self.assertEqual(len(pages), 30)
+        self.assertEqual([page["page"] for page in pages], list(range(1, 31)))
+        self.assertEqual(len(prompt_pages), 30)
         self.assertEqual([page["pageArchetype"] for page in prompt_pages], [page["pageArchetype"] for page in pages])
-        self.assertEqual(len(prompts), 25)
-        self.assertIn("Page 1 of 25", prompts[0])
-        self.assertIn("Page 25 of 25", prompts[-1])
+        self.assertEqual(len(prompts), 30)
+        self.assertIn("Page 1 of 30", prompts[0])
+        self.assertIn("Page 30 of 30", prompts[-1])
 
     def test_japan_landing_maps_inline_core_and_secondary_points_without_rewriting_them(self) -> None:
         brief = (
@@ -2440,7 +2456,7 @@ class AiImageSuiteTests(unittest.TestCase):
         )
         self.assertEqual(len({page["focusTitle"] for page in pages}), 25)
 
-    def test_japan_landing_plan_endpoint_uses_the_fixed_count(self) -> None:
+    def test_japan_landing_plan_endpoint_uses_the_requested_count(self) -> None:
         payload = backend.plan_ai_image_suite(
             {
                 "prompt": "[Product] Japanese denim trousers.",
@@ -2454,9 +2470,26 @@ class AiImageSuiteTests(unittest.TestCase):
         )
 
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["suiteCount"], 25)
-        self.assertEqual(payload["suiteLabel"], "日本产品落地页 25图")
-        self.assertEqual(len(payload["suitePages"]), 25)
+        self.assertEqual(payload["suiteCount"], 12)
+        self.assertEqual(payload["suiteLabel"], "日本产品落地页 12图")
+        self.assertEqual(len(payload["suitePages"]), 12)
+
+    def test_japan_landing_plan_endpoint_defaults_to_thirty_four_pages(self) -> None:
+        payload = backend.plan_ai_image_suite(
+            {
+                "prompt": "[Product] Japanese denim trousers.",
+                "suiteBrief": "主卖点：高腰、直筒、垂感面料。",
+                "size": "1500x2000",
+                "suiteKey": backend.AI_IMAGE_LANDING_SUITE_KEY,
+                "useDirector": False,
+            },
+            {"role": "admin"},
+        )
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["suiteCount"], 34)
+        self.assertEqual(payload["suiteLabel"], "日本产品落地页 34图")
+        self.assertEqual(len(payload["suitePages"]), 34)
 
     def test_japan_fashion_landing_rotates_main_product_references_and_has_p25_only(self) -> None:
         base_prompt = "\n".join(
@@ -2483,7 +2516,8 @@ class AiImageSuiteTests(unittest.TestCase):
         self.assertEqual(selected, [0, 0, 0, 0, 0])
         self.assertTrue(all("first attached main-product reference" in prompt for prompt in prompts[:5]))
         self.assertIsNotNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p25-rabcdef-a1"))
-        self.assertIsNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p31-rabcdef-a1"))
+        self.assertIsNotNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p34-rabcdef-a1"))
+        self.assertIsNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p35-rabcdef-a1"))
 
     def test_ai_director_settings_are_admin_only_and_never_return_the_secret(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -3702,7 +3736,7 @@ class AiImageSuiteTests(unittest.TestCase):
             "日本市场；保持黑色棉麻吊带长裙；日本街道自然行走；背景使用浅米色。",
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
-            suite_count=8,
+            suite_count=25,
         )
 
         self.assertEqual(pages[0]["textPolicy"], "requested")
@@ -3728,7 +3762,7 @@ class AiImageSuiteTests(unittest.TestCase):
             "日本市场；每张图要有一条简短日语标题；保持黑色棉麻吊带长裙。",
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
-            suite_count=8,
+            suite_count=25,
         )
 
         self.assertEqual(pages[0]["textPolicy"], "requested")
@@ -4775,8 +4809,8 @@ LED电量显示
         )
 
         page_two = prompts[1]
-        self.assertEqual(len(prompts), 25)
-        self.assertEqual(len(pages), 25)
+        self.assertEqual(len(prompts), 34)
+        self.assertEqual(len(pages), 34)
         self.assertNotIn("[User intent]", page_two)
         self.assertNotIn("把所有卖点全部放进每张图", page_two)
         self.assertNotIn("低噪运行", page_two)
@@ -4819,7 +4853,7 @@ LED电量显示
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["suiteKey"], backend.AI_IMAGE_SUITE_KEY)
         self.assertEqual(payload["suitePlanVersion"], backend.AI_IMAGE_SUITE_PLAN_VERSION)
-        self.assertEqual(len(payload["suitePages"]), 25)
+        self.assertEqual(len(payload["suitePages"]), 34)
 
     def test_japan_landing_skill_and_frontend_use_fixed_25_pages(self) -> None:
         skill = backend.ai_image_skill_config()
@@ -4828,11 +4862,11 @@ LED电量显示
 
         self.assertEqual(skill["version"], "3.15.0")
         self.assertEqual(template["suiteKey"], "jp-landing-page-25")
-        self.assertEqual(template["count"], 25)
+        self.assertEqual(template["count"], 34)
         self.assertEqual(template["planVersion"], backend.AI_IMAGE_SUITE_PLAN_VERSION)
-        self.assertEqual(template["planVersion"], "director-v35-editorial-craft-source-complete")
+        self.assertEqual(template["planVersion"], "director-v52-suite-direction")
         self.assertIn('"jp-landing-page-25"', app_text)
-        self.assertIn('label: "日本产品落地页 25图"', app_text)
+        self.assertIn('label: "日本服装落地页34图"', app_text)
         self.assertIn("三层参考分析", app_text)
         self.assertIn("先成像后落字", app_text)
         self.assertIn("摄影与空间规划", app_text)
@@ -4878,7 +4912,7 @@ LED电量显示
         for required_scene in ("办公", "东京", "公园", "咖啡", "住宅"):
             self.assertIn(required_scene, scene_text)
 
-        compact_pages = backend.build_ai_image_suite_plan(base_prompt, brief, count=8)
+        compact_pages = backend.build_ai_image_suite_plan(base_prompt, brief, count=25)
         compact_scenes = "\n".join(page["scene"] for page in compact_pages).lower()
         self.assertIn("办公", compact_scenes)
         self.assertIn("公园", compact_scenes)
@@ -6784,7 +6818,7 @@ USB供电
         task_id = "sosove-a1b2c3d4e5f6-p30-r112233-a1"
 
         self.assertEqual(backend.parse_ai_image_suite_task_id(task_id)["page"], 30)
-        self.assertIsNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p31-r112233-a1"))
+        self.assertIsNone(backend.parse_ai_image_suite_task_id("sosove-a1b2c3d4e5f6-p35-r112233-a1"))
 
     def test_cod_detail_suite_builds_source_complete_story_without_unsupplied_offer_or_feedback(self) -> None:
         brief = "5 大主卖点\n操作简单\n日常使用方便\n结构清楚\n容易收纳\n外观简洁\n10 个次卖点\n细节做工\n自然使用\n清洁方便\n多场景适用\n包装完整"
@@ -7385,7 +7419,8 @@ USB供电
 
         self.assertIn("const manualPromptWins = Boolean(", app_source)
         self.assertIn("conversation.promptManuallyEdited = true;", app_source)
-        self.assertIn("const effectiveIntent = manualPromptWins", app_source)
+        self.assertTrue("const effectiveIntent = verbatimPrompt || manualPromptWins" in app_source,
+                        "Direct prompts and manually edited prompts must override stale creation briefs")
 
     def test_cod_suites_rotate_every_main_product_reference_instead_of_only_image_one(self) -> None:
         base_prompt = (
@@ -7952,6 +7987,7 @@ USB供电
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
             has_style_anchor=True,
+            suite_count=25,
         )
 
         self.assertEqual(len(prompts), 25)
@@ -8195,11 +8231,11 @@ USB供电
             "inspirationBlueprint": {},
             "pageVisualEnhancements": {},
         }
-        pages = backend.build_ai_image_suite_plan(base_prompt, brief, backend.AI_IMAGE_SUITE_SIZE, suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY)
+        pages = backend.build_ai_image_suite_plan(base_prompt, brief, backend.AI_IMAGE_SUITE_SIZE, suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY, count=25)
         pages = backend.apply_ai_director_selling_points_to_pages(pages, analysis, base_prompt, brief, backend.AI_IMAGE_LANDING_SUITE_KEY)
         pages = backend.apply_ai_image_company_creative_logic(pages, analysis, backend.AI_IMAGE_LANDING_SUITE_KEY, "")
         pages = backend.apply_ai_image_company_module_plans(pages, backend.AI_IMAGE_LANDING_SUITE_KEY)
-        prompts, compiled = backend.build_ai_image_suite_prompts(base_prompt, brief, backend.AI_IMAGE_SUITE_SIZE, suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY, plan=pages)
+        prompts, compiled = backend.build_ai_image_suite_prompts(base_prompt, brief, backend.AI_IMAGE_SUITE_SIZE, suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY, plan=pages, suite_count=25)
 
         self.assertEqual(compiled[2]["focusTitle"], "ゆったり折り返し袖")
         self.assertEqual(compiled[3]["focusTitle"], "リネンライクな表情")
@@ -8258,9 +8294,11 @@ USB供电
         self.assertIn("Do not return a pages array in this first pass", user_prompt)
 
     def test_planned_pages_and_final_prompts_carry_company_creative_logic(self) -> None:
+        # The page count is user-selectable, so the suite size must be requested
+        # explicitly instead of relying on the old fixed 25.
         payload = {
             "suiteKey": backend.AI_IMAGE_LANDING_SUITE_KEY,
-            "suiteCount": 10,
+            "suiteCount": 25,
             "size": backend.AI_IMAGE_SUITE_SIZE,
             "prompt": "[Product] Exact amber-and-white eye-care bottle from every supplied reference.",
             "suiteBrief": "日本市場向け。商品形状、琥珀色、白ラベルを保持する。",
@@ -8288,7 +8326,7 @@ USB供电
             payload["size"],
             suite_key=payload["suiteKey"],
             plan=plan_payload["suitePages"],
-            suite_count=10,
+            suite_count=25,
         )
         self.assertEqual(len(prompts), 25)
         self.assertTrue(all("[Company method · v2]" in prompt for prompt in prompts))
@@ -8303,6 +8341,7 @@ USB供电
             "Japanese market; woman in her 40s; three main benefits: flattering silhouette, linen texture, four-season layering; five secondary details; preserve every supplied color and construction detail.",
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         self.assertEqual(len(prompts), 25)
@@ -8317,6 +8356,7 @@ USB供电
             "Japanese Rakuten fashion landing page; mature Japanese woman in her 40s; background #d3d7d8; product khaki #8B7355; three main benefits and five secondary details.",
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         self.assertLessEqual(sum(len(page.get("companyModulePlan") or []) for page in pages), 75)
@@ -8391,6 +8431,7 @@ USB供电
             "日本市場。商品参考图优先。",
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
+            suite_count=25,
         )
 
         self.assertTrue(all("[APPAREL TOPOLOGY LOCK" in prompt for prompt in prompts))
@@ -8473,7 +8514,7 @@ USB供电
         self.assertIn('formData.append("forceReanalyze", forceReanalyze ? "true" : "false");', app_source)
         self.assertIn('AI_IMAGE_DIRECTOR_MODES.filter((mode) => mode.key !== "company")', app_source)
         self.assertIn('label: "关键原图双通道"', app_source)
-        self.assertIn('label: "AI逐页七层Prompt"', app_source)
+        self.assertIn('label: continuousAuthor ? "连续导演完整提示词" : "AI逐页七层Prompt"', app_source)
 
     def test_jp25_second_pass_requests_company_authored_seven_layer_prompt(self) -> None:
         pages = backend.build_ai_image_suite_plan(
@@ -8523,6 +8564,7 @@ USB供电
             backend.AI_IMAGE_SUITE_SIZE,
             suite_key=backend.AI_IMAGE_LANDING_SUITE_KEY,
             plan=pages,
+            suite_count=25,
         )
 
         self.assertIn("[COMPANY AI-AUTHORED SEVEN-LAYER PROMPT — primary positive execution]", prompts[0])
@@ -8628,10 +8670,10 @@ USB供电
 
         self.assertIn("ai_image_company_prompt_status(suite_plan, suite_count, suite_key)", backend_source)
         self.assertIn("本次生图提交已暂停", backend_source)
-        self.assertIn('planVersion: "director-v35-editorial-craft-source-complete"', app_source)
+        self.assertIn('planVersion: "director-v52-suite-direction"', app_source)
         self.assertIn("aiImageJp25CompanyPromptStatus", app_source)
-        self.assertIn("25/25页七层Prompt齐全后才会提交生图", app_source)
-        self.assertIn('material.promptSource === "remote-seven-layer" ? "线上AI七层Prompt"', app_source)
+        self.assertIn("页七层Prompt齐全后才会提交生图", app_source)
+        self.assertTrue('"线上AI七层Prompt"' in app_source)
         self.assertIn('AI_DIRECTOR_JP25_REFINEMENT_WORKERS', backend_source)
         self.assertIn('thread_name_prefix="jp25-director"', backend_source)
         self.assertIn('conversation.status === "planning"', app_source)

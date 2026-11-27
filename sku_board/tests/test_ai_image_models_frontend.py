@@ -59,6 +59,7 @@ Promise.resolve(vm.runInContext(fixture.source + '\\n' + fixture.setup + '\\n(as
 """
         shared_setup = """
 const state = {items: [], adLaunches:{options:{}}, aiImages:{model:'gpt-image-2', modelSelection:'default',conversations:[],activeId:''}};
+const JP25Workbench={newTaskSettings:()=>({})};
 function adLaunchOptions(){return state.adLaunches.options;}
 function aiImageActiveConversation(){return state.aiImages.conversations.find(c=>c.id===state.aiImages.activeId)||null;}
 let persisted=0;
@@ -229,7 +230,7 @@ assert.ok(persisted>=3);
             "persistAiImageState", "restoreAiImageState", "syncAiImageStateFromConversation",
             "updateAiImageConversation", "ensureAiImageConversation",
         ), constants=(
-            "AI_IMAGE_STATE_STORAGE_KEY", "AI_IMAGE_STATE_STORAGE_VERSION", "AI_IMAGE_STATE_MAX_CONVERSATIONS",
+            "AI_IMAGE_STATE_STORAGE_KEY", "AI_IMAGE_STATE_STORAGE_VERSION",
         ), setup="""
 const AI_IMAGE_GENERATION_PROFILES=[{key:'standard'}],AI_IMAGE_DIRECTOR_STAGES=[{key:'done'}];
 const storage=new Map(),localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>{storage.set(key,value);persisted++;}};
@@ -254,6 +255,30 @@ assert.equal(aiImageAdLaunchModel(),'gpt-image-2');
 for(const model of ['gpt-image-2','gpt-image-2.5','gpt-image-2.5-flare','gpt-image-2.5-sunburst'])assert.equal(aiImageModelProvider(model),'chatgpt2api');
 assert.equal(aiImageModelProvider('acore/gpt-image-2'),'acore');
 """, functions=("aiImageModelProvider",))
+
+    def test_codex_workers_only_use_confirmed_codex_nodes_and_run_one_at_a_time(self):
+        self.run_js("""
+state.aiImages.health={accountPoolReady:100,nodes:[
+ {id:'web',provider:'chatgpt2api',status:'ok',models:['gpt-image-2']},
+ {id:'codex',provider:'chatgpt2api',status:'ok',models:['codex-gpt-image-2']},
+ {id:'unknown',provider:'chatgpt2api',status:'ok'},
+]};
+const c={model:'codex-gpt-image-2'};
+assert.deepEqual(aiImageGenerationNodes(c).map(n=>n.id),['codex']);
+assert.equal(aiImageGenerationWorkerCount(c,25),1);
+state.aiImages.health.nodes=state.aiImages.health.nodes.filter(n=>n.id!=='codex');
+assert.deepEqual(aiImageGenerationNodes(c),[]);
+""", functions=("aiImageModelProvider", "aiImageGenerationNodes", "aiImageGenerationWorkerCount"),
+            setup="const AI_IMAGE_SUITE_WORKER_COUNT=8; function aiImageGenerationProfile(){return {workers:8,perNode:2};}")
+
+    def test_director_session_error_is_not_a_generic_prompt_or_image_failure(self):
+        self.run_js("""
+const diagnosis=aiImageErrorDiagnosis('AI 导演上游会话被拦截 HTTP400 conversation id missing');
+assert.ok(diagnosis.title.includes('上游会话'));
+assert.ok(diagnosis.reason.includes('渠道'));
+assert.deepEqual(diagnosis.actions,[]);
+assert.ok(diagnosis.advice.some(text=>text.includes('无需删除')));
+""",functions=("aiImageErrorDiagnosis",))
 
     @unittest.skip(STALE_COD_RESTORE_REASON)
     def test_form_bindings_options_and_fallbacks_use_shared_defaults(self):

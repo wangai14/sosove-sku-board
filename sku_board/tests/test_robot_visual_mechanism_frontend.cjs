@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict');
+const ui = require('../static/visual-director.js');
+assert.equal(typeof ui.visualMechanismBlock, 'function');
+const p = {page: 1, visualMechanism: {buyerQuestion: '如何看清领口？', demonstration: '领口<script>特写',
+  frameStructure: '整体＋两处切片', readingPath: '标题→定位→解释', avoid: ['全身站姿', '<img src=x>']}};
+const html = ui.visualMechanismBlock(p);
+assert(html.includes('核心视觉机制'));
+assert(html.includes('整体＋两处切片'));
+assert(html.includes('&lt;script&gt;'));
+assert(!html.includes('<script>'));
+assert(!html.includes('<img'));
+assert(ui.creativeBrief(p, 1).includes('核心视觉机制'));
+assert(ui.visualMechanismBlock({}).includes('尚未单列'));
+assert(!ui.visualMechanismBlock({...p, kind: 'white'}).includes('领口'));
+const status = ui.visualMechanismStatus({pages: [{visualMechanism: p.visualMechanism}, {}]});
+assert(status.includes('1/2'));
+assert(status.includes('历史'));
+const whiteStatus = ui.visualMechanismStatus({pages: [{visualMechanism: p.visualMechanism}, {kind:'white'}]});
+assert(whiteStatus.includes('1/1'));
+assert(whiteStatus.includes('纯白'));
+console.log('Visual mechanism UI: actual saved coverage, escaped per-page mechanism and white priority passed');

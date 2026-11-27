@@ -18,6 +18,35 @@ from sku_board.jp25_art_direction import DEFAULT_BIBLE
 
 
 class Jp25CreativeIntegrationTests(unittest.TestCase):
+    def test_planner_copy_is_a_draft_and_only_saved_user_headline_is_verbatim(self):
+        page=self.pages()[0]
+        analysis=self.analysis()
+        message=backend.build_ai_director_page_refinement_messages([page],analysis,
+            backend.AI_IMAGE_LANDING_SUITE_KEY,'JP')
+        locked=self.json_section(message,'[Locked pages]')[0]
+        self.assertEqual(locked.get('copyAuthority',{}).get('wording'),'draft')
+        self.assertEqual(locked['copyAuthority']['draftHeadline'],page['headline'])
+        page['userAdjustments']={'headline':'この見出しをそのまま'}
+        message=backend.build_ai_director_page_refinement_messages([page],analysis,
+            backend.AI_IMAGE_LANDING_SUITE_KEY,'JP')
+        authority=self.json_section(message,'[Locked pages]')[0]['copyAuthority']
+        self.assertEqual(authority['wording'],'user-exact')
+        self.assertEqual(authority['headline'],'この見出しをそのまま')
+
+    def test_refinement_sees_other_page_composition_but_not_its_source_or_copy(self):
+        analysis=self.analysis()
+        routes=[{"page": n, "setting": f"SETTING_{n}", "action": f"ACTION_{n}",
+                 "framing": f"FRAME_{n}", "layout": f"LAYOUT_{n}", "evidence": f"FORM_{n}"}
+                for n in range(1,26)]
+        analysis['_jp25PhotographyPlan']['shotRoutes']=routes
+        messages=backend.build_ai_director_page_refinement_messages(
+            self.pages()[:1],analysis,backend.AI_IMAGE_LANDING_SUITE_KEY,'JP')
+        text=self.message_text(messages)
+        self.assertIn('LAYOUT_25',text)
+        self.assertIn('SETTING_25',text)
+        self.assertNotIn('VERBATIM_SOURCE_POINT_25',text)
+        self.assertNotIn('承認済みの見出し25',text)
+
     LEGACY_FREEZE = (
         "The product analysis and locked page plan below are final content contracts. "
         "Refine execution only; keep product, color, variant, person, language, scene category, "
@@ -93,6 +122,9 @@ class Jp25CreativeIntegrationTests(unittest.TestCase):
     @staticmethod
     def photography_plan() -> dict:
         return {
+            "shotRoutes": [{"page": n, "setting": f"Setting {n}", "action": f"Action {n}",
+                            "framing": f"Framing {n}", "layout": f"Layout {n}", "evidence": f"Evidence form {n}"}
+                           for n in range(1,26)],
             "visualBible": {
                 "mood": "BIBLE_MOOD_MARKER: quiet confident Japanese editorial",
                 "lighting": "BIBLE_LIGHT_MARKER: warm side light with soft shadow",
@@ -103,10 +135,13 @@ class Jp25CreativeIntegrationTests(unittest.TestCase):
                     "page": number,
                     "scene": f"GLOBAL_ROUTE_{number:02d}: independent Japanese room zone",
                     "action": f"One source-correct interaction for page {number}",
-                    "camera": f"Camera route {number}: eye-level diagonal view",
+                    "camera": f"GLOBAL_ROUTE_{number:02d}: Camera route {number}: eye-level diagonal view",
                     "lighting": f"Light route {number}: side illumination with grounded shadow",
                     "layout": f"Layout route {number}: product right, headline lower left",
                     "evidenceTreatment": f"Evidence route {number}: show the exact current source point",
+                    "storyboard": {"pageType": "benefitProof", "conversionGoal": f"第{number}页证明指定卖点",
+                        "customerQuestion": "这个结构如何起作用？", "visibleProof": f"查看第{number}页产品对应结构",
+                        "emotion": "自然从容", "readingOrder": "主画面 → 结构证据 → 标题"},
                 }
                 for number in range(1, 26)
             ],
@@ -324,6 +359,49 @@ class Jp25CreativeIntegrationTests(unittest.TestCase):
         self.assertEqual(completed["_creativePassStats"]["photographyPlanSource"], "cache")
         for key, enhancement in cached_successes.items():
             self.assertEqual(completed["pageVisualEnhancements"][key], enhancement)
+
+    def test_large_photography_request_is_bounded_and_keeps_whole_suite_contract(self) -> None:
+        pages = self.pages()
+        identity = 'EXACT_LONG_PRODUCT_CONTRACT ' * 160
+        for page in pages:
+            page['productIdentityContract'] = identity
+            page['writtenProductIdentity'] = identity
+        original = deepcopy(pages)
+        photo_calls = []
+
+        def model_fixture(_settings, messages):
+            text = self.message_text(messages)
+            if '[JP25 SUITE COMPOSITION]' in text:
+                context=self.json_section(messages,'[JP25 SUITE COMPOSITION]')
+                self.assertEqual(context['requestedShotRoutePageNumbers'],list(range(1,26)))
+                self.assertNotIn('VERBATIM_SOURCE_POINT_25',text)
+                return json.dumps(self.photography_plan()),10
+            if '[JP25 GLOBAL PHOTOGRAPHY PLAN]' in text:
+                context = self.json_section(messages, '[JP25 GLOBAL PHOTOGRAPHY PLAN]')
+                numbers = context['requestedPageNumbers']
+                if len(numbers) > 5:
+                    raise ValueError('AI 导演响应超时：25页摄影脚本超过回复时限')
+                photo_calls.append(numbers)
+                self.assertEqual([p['page'] for p in context['fullSuiteOverview']], list(range(1, 26)))
+                self.assertIn(identity, text)
+                if min(numbers) > 5:
+                    self.assertEqual(context['lockedVisualBible']['mood'], 'BIBLE_MOOD_MARKER: quiet confident Japanese editorial')
+                plan = self.photography_plan()
+                plan['pages'] = [p for p in plan['pages'] if p['page'] in numbers]
+                return json.dumps(plan), 10
+            locked = self.json_section(messages, '[Locked pages]')
+            return json.dumps({'pages': [{'page': p['page'], 'visualEnhancement': self.remote_enhancement(p['page'])}
+                                         for p in locked]}), 5
+
+        with patch.object(backend, 'invoke_ai_director_chat', side_effect=model_fixture):
+            completed, _ = backend.refine_ai_director_page_visuals(
+                self.refinement_settings(), pages, self.analysis(with_plan=False),
+                backend.AI_IMAGE_LANDING_SUITE_KEY, 'JP', {},
+            )
+        self.assertEqual(sorted(n for batch in photo_calls for n in batch), list(range(1, 26)))
+        self.assertEqual(len(completed['_jp25PhotographyPlan']['pages']), 25)
+        self.assertTrue(completed['_creativePassStats']['companyPromptComplete'])
+        self.assertEqual(pages, original)
 
     def test_existing_shared_plan_is_available_when_resuming_a_single_missing_page(self) -> None:
         cached = self.analysis()

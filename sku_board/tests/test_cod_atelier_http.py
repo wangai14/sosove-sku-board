@@ -125,6 +125,20 @@ class CodAtelierHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(cancel.call_args.args[1], "a"*32)
 
+    def test_sales_routes_require_auth_and_forward_version_and_selection(self):
+        _, result = self.request("POST", "/upload", form_fixture(), multipart=True)
+        project = result["project"]
+        for route, callback, payload in (
+            ("plan-sales", "plan_sales", {"revision": 1}),
+            ("confirm-sales", "confirm_sales", {"revision": 1, "selection": [{"id": "points-1"}]}),
+        ):
+            with self.subTest(route=route), patch.object(atelier, callback, return_value={"ok": True, "project": project}) as action:
+                self.assertEqual(self.request("POST", f"/{project['id']}/{route}", payload, actor="")[0], 401)
+                self.assertFalse(action.called)
+                status, _ = self.request("POST", f"/{project['id']}/{route}", payload)
+                self.assertEqual(status, 200)
+                self.assertEqual(action.call_args.args[:2], (project["id"], payload))
+
     def test_permanent_assets_and_zip_require_project_owner(self):
         from PIL import Image
         _, result = self.request("POST", "/upload", form_fixture(), multipart=True)

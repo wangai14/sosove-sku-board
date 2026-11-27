@@ -1,0 +1,41 @@
+.prompt-agent { margin: 0 0 20px; padding: 18px; background: #fffdf8; border: 1px solid #d2ddd4; border-top: 3px solid #285f50; border-radius: 10px; color: #293d34; }
+.prompt-agent .pa-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; border-bottom:1px solid #e2e4d9; padding-bottom:12px; }
+.pa-heading h3 { margin:5px 0; font-family:"Yu Mincho","Noto Serif JP",serif; font-size:21px; }
+.pa-eyebrow { color:#4c7b68; font-size:10px; letter-spacing:.14em; }
+.pa-heading p,.pa-heading>span,.pa-note { font-size:11px; color:#6c786e; line-height:1.7; }
+.pa-columns { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:18px; margin:14px 0; }
+.prompt-agent label { display:grid; gap:6px; margin:10px 0; font-size:12px; }
+.prompt-agent textarea,.prompt-agent input:not([type=checkbox]) { width:100%; box-sizing:border-box; padding:9px 10px; border:1px solid #d4ddd1; border-radius:6px; background:#fff; color:#293d34; font:inherit; }
+.prompt-agent textarea { resize:vertical; line-height:1.65; }
+.pa-transcript { max-height:380px; overflow:auto; padding:10px; border:1px solid #e0e5da; background:#f6f5ee; border-radius:8px; }
+.pa-message { padding:10px 12px; margin:0 0 10px; background:#fffdf8; border:1px solid #dce2d8; border-radius:8px; font-size:12px; }
+.pa-message p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; margin:5px 0; }
+.pa-user { margin-left:24px; background:#eaf2ec; }
+.pa-assistant { margin-right:12px; border-left:3px solid #517e66; }
+.pa-message small,.pa-page>small { font-size:10px; color:#738174; }
+.pa-empty { padding:22px 12px; color:#7c8479; font-size:12px; line-height:1.8; }
+.pa-brief { padding:0 4px 0 18px; border-left:1px solid #e0e5da; overflow-wrap:anywhere; font-size:12px; line-height:1.8; }
+.pa-brief h4 { margin:0 0 8px; font-size:14px; }
+.pa-brief dl,.pa-page dl { margin:0; }
+.pa-brief dl>div,.pa-page dl>div { display:grid; grid-template-columns:70px minmax(0,1fr); gap:8px; padding:7px 0; border-bottom:1px solid #e6e7df; font-size:12px; line-height:1.7; }
+.pa-brief dt,.pa-page dt { color:#718070; }
+.pa-brief dd,.pa-page dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.pa-actions { display:flex; flex-wrap:wrap; gap:7px; }
+.prompt-agent button { padding:7px 10px; border:1px solid #bccfbe; border-radius:6px; background:#f7faf5; color:#2d6954; cursor:pointer; font-size:11px; }
+.prompt-agent button:disabled { opacity:.5; cursor:default; }
+.prompt-agent button:focus-visible,.prompt-agent input:focus-visible,.prompt-agent textarea:focus-visible { outline:2px solid #9c7742; outline-offset:2px; }
+.pa-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-top:15px; border-top:1px solid #dce2d8; font-size:13px; }
+.pa-pages { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:12px 0; }
+.pa-page { min-width:0; align-self:start; padding:12px; border:1px solid #dce2d8; border-radius:8px; background:#fafaf4; }
+.pa-page summary { display:flex; align-items:flex-start; gap:7px; font-size:12px; cursor:pointer; }
+.pa-page summary>small { margin-left:auto; color:#567a63; flex-shrink:0; }
+.pa-slot { color:#879181; font-size:10px; }
+.pa-progress { padding:10px 12px; background:#e7f1e8; font-size:12px; border-left:3px solid #41725b; }
+.pa-warning { padding:10px 12px; background:#fff2e8; color:#8a4d36; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
+.pa-outputs { margin-top:16px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.pa-outputs h4 { grid-column:1/-1; margin:0; }
+.pa-outputs article { display:grid; gap:6px; padding:10px; border:1px solid #dde4d9; font-size:12px; overflow-wrap:anywhere; align-self:start; }
+.pa-outputs img { width:100%; height:auto; max-height:420px; object-fit:contain; background:#f0f1e9; }
+.pa-outputs small { color:#82917c; font-size:10px; }
+@media(max-width:850px) { .pa-columns,.pa-pages { grid-template-columns:1fr; }.pa-brief { border-left:0; border-top:1px solid #dce2d8; padding:14px 0 0; }.pa-outputs { grid-template-columns:repeat(2,minmax(0,1fr)); }.pa-heading>span { max-width:105px; } }
+@media(max-width:480px) { .prompt-agent { padding:12px; }.pa-outputs { grid-template-columns:1fr; } }

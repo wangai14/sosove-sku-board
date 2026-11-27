@@ -96,6 +96,19 @@ assert.equal(planCalls,2);assert.equal(calls.length,27);assert.equal(c.materials
 assert.equal(JP25Workbench.remaining(c).length,25,'Global plan change invalidates old outputs without deleting them');
 const duplicates=JP25Workbench.deduplicate([{page:1,pixelHash:'same',issues:[],visualStatus:'not_checked'},{page:16,pixelHash:'same',issues:[],visualStatus:'pass'}]);
 assert.ok(duplicates[1].issues.length);assert.equal(duplicates[1].visualStatus,'needs_review');
+const carouselFixture={suiteKey:'jp-landing-page-25',jp25Workbench:{productName:'大人のワンピース'},suitePages:Array.from({length:25},(_,i)=>({
+  page:i+1,sourcePointIndex:i<10?i+1:0,headline:'見出し',carouselPlan:{visualEvidence:'商品',supportingInfo:'補足',productNameVisible:i<2,productTruthMode:'product',
+  ...(i===0?{role:'Hook',painPoint:'朝の支度',comparisonType:'beforeAfter',beforeState:'迷う',afterState:'完了',quantifiedData:'10分',dataProvenance:'user'}:{}),
+  ...(i===1?{quantifiedData:'5cm',dataProvenance:'visible'}:{}),...(i===3?{sceneMatrix:'通勤\\n休日\\n旅行'}:{}),
+  ...(i===24?{role:'Promotion',promotionAllowed:true}:{})}}))};
+const carouselAudit=JP25Workbench.carouselReport(carouselFixture);
+assert.equal(carouselAudit.productNames,2);assert.equal(carouselAudit.checks.find(x=>x[0]==='促销资料')[1],true);
+assert.ok(JP25Workbench.render(carouselFixture).includes('商品名 ≥3'));
+const serverCarousel=JP25Workbench.render({...carouselFixture,director:{carouselContract:{
+  ready:false,checks:{hook:{pass:true,label:'Hook'},matrix:{pass:false,label:'三场景矩阵'}}
+}}});
+assert.ok(serverCarousel.includes('Hook'));
+assert.ok(serverCarousel.includes('三场景矩阵'));
 const safe=JP25Workbench.render({...c,jp25Workbench:{productNotes:'<img src=x onerror=alert(1)>'}});
 assert.ok(!safe.includes('<img src=x'));assert.ok(safe.includes('&lt;img'));
 assert.equal(JP25Workbench.render({suiteKey:'cod-country-detail-12'}),'');

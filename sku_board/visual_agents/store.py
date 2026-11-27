@@ -55,6 +55,15 @@ class Store:
             db.execute('INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?)',
                        (owner, kind, key, dump(value), time.time()))
 
+    def values_by_kind(self, kinds):
+        """Read-only scan across owners (cleanup protection); returns raw JSON text."""
+        kinds = list(kinds)
+        if not kinds:
+            return []
+        marks = ','.join('?' * len(kinds))
+        with self.db() as db:
+            return [row[0] for row in db.execute(f'SELECT value FROM artifacts WHERE kind IN ({marks})', kinds)]
+
     @contextmanager
     def lease(self, owner, key, seconds=900):
         token = uuid.uuid4().hex

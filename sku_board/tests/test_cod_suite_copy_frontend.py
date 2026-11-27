@@ -207,6 +207,8 @@ function aiImageDirectorMode(){return 'company';}
 function aiImageSuiteCount(){return 22;}
 function aiImageSuiteUsesGeneratedStyleAnchor(){return false;}
 function aiImageReferenceBindings(){return [];}
+// jp25-workbench.js is a separate browser global; COD pages never take its branch.
+const JP25Workbench={active:c=>c.suiteKey==='jp-landing-page-25',revision:()=>0};
 """)
 
     def test_old_cod_plans_refresh_for_main_and_detail_retries_only(self):

@@ -185,7 +185,6 @@ const AI_IMAGE_COD_HOOK_TYPES = [
 ];
 const AI_IMAGE_STATE_STORAGE_KEY = "sosove.sku-board.ai-image-state.v1";
 const AI_IMAGE_STATE_STORAGE_VERSION = 1;
-const AI_IMAGE_STATE_MAX_CONVERSATIONS = 12;
 const AI_IMAGE_SUITE_WORKER_COUNT = 4;
 const AI_IMAGE_SUITE_PAGE_REFERENCE_LIMIT = 5;
 const AI_IMAGE_SUITE_HERO_REFERENCE_LIMIT = 5;
@@ -241,24 +240,30 @@ const AI_IMAGE_GENERATION_PROFILES = [
 const AI_IMAGE_SUITE_CONFIGS = {
   "jp-landing-page-25": {
     key: "jp-landing-page-25",
-    count: 25,
+    count: 34,
+    mainCount: 20,
+    detailCount: 14,
+    // New apparel tasks use the independent screenshot-matched 34-slot profile.
+    // Explicit saved counts retain their legacy route and images.
+    countConfigurable: true,
+    countOptions: [10, 15, 20, 25, 30, 34],
     size: "1500x2000",
     unit: "页",
-    label: "日本产品落地页 25图",
-    planTitle: "日本产品落地页 25图品牌导演脚本",
-    planHint: "读图分析 → 可编辑25页方案 → 可选3张试样 → 继续生成；统一商品、人物与视觉风格，每页独立构图",
+    label: "日本服装落地页 34图",
+    planTitle: "日本服装34版位导演方案",
+    planHint: "20张轮播＋14张详情：读图分析 → 34版位独立策划 → 试样 → 按版位生成；白底、面料、结构与场景分别设计",
     templateKey: "landing",
-    planVersion: "director-v35-editorial-craft-source-complete",
+    planVersion: "director-v52-suite-direction",
     marketResearchVersion: "jp-market-research-2026-07-30-v1",
-    promptPlaceholder: "填写产品名称、全部颜色/规格、全部卖点、权威背书和特殊要求；系统会逐项保留原意、分析全部参考图并生成固定25张日本落地页",
+    promptPlaceholder: "填写商品、颜色/规格、真实卖点和特殊要求；默认按20张轮播＋14张详情的34版位结构独立策划，换产品重新识别特征",
     resultClass: "landing",
     anchorPrefix: "landing-page",
     sizeLocked: true,
     monitor: {
       eyebrow: "JAPAN LANDING DIRECTOR",
       ariaLabel: "日本落地页导演监控",
-      description: "监控10张主图、15张详情图、三层参考分析、日本市场调研、先成像后落字、人物硬约束、完整Prompt送达与本土化质检。",
-      planLabel: "10 主图 + 15 详情",
+      description: "监控20张轮播、14张详情、版位用途、商品参考、人物一致性、白底无字与逐页最终提示词。",
+      planLabel: "20 轮播 + 14 详情",
       sizeLabel: "落地页尺寸",
       sizeHint: "1500×2000 竖版画布自动锁定",
       complianceLabel: "日本落地页规则",
@@ -274,7 +279,7 @@ const AI_IMAGE_SUITE_CONFIGS = {
     planTitle: "Amazon A+ 9图导演脚本",
     planHint: "公司效果模式：先分析产品与参考图，再为9个A+模块逐页创作独立摄影Brief；保留Linkfox编译、横版安全区与后期日文排版",
     templateKey: "amazonAplus",
-    planVersion: "amazon-aplus-v8-quality-optimization",
+    planVersion: "amazon-aplus-v9-module-workbench",
     promptPlaceholder: "填写当前产品名称、主卖点、次卖点、规格和特殊要求；系统会动态生成 9 张 Amazon日本站 A+ 模块图",
     resultClass: "amazon",
     anchorPrefix: "amazon-aplus",
@@ -425,7 +430,7 @@ const AI_IMAGE_PROMPT_TEMPLATES = [
   { key: "model", label: "模特上身", size: "1024x1536", count: 4 },
   { key: "virtualTryOn", label: "模特换装/搭配", size: "1024x1536", count: 1, mode: "compose" },
   { key: "poster", label: "Rakuten 单张海报", size: "1024x1536", count: 2 },
-  { key: "landing", label: "日本产品落地页 25图", size: "1500x2000", count: 25, mode: "edit", suiteKey: "jp-landing-page-25" },
+  { key: "landing", label: "日本服装落地页34图", size: "1500x2000", count: 34, mode: "edit", suiteKey: "jp-landing-page-25" },
   { key: "amazonAplus", label: "Amazon A+专区", size: "970x600", count: 9, mode: "edit", suiteKey: "amazon-jp-aplus-9", promptSkill: "linkfox-aigc-imagegen-cloth", promptSkillLabel: "Linkfox 服饰 A+ Skill", promptSkillType: "STANDARD_APLUS", renderer: "chatgpt2api", rendererLabel: "ChatGPT2API", nativeRenderSize: "1536x1024", preciseTypography: true, uploadsReferences: false },
   { key: "rakutenSuite", label: "乐天专区", size: "1500x1500", count: 9, mode: "edit", suiteKey: "rakuten-jp-product-9" },
   { key: "codKorea", label: "COD国家专区", size: "750x1000", count: 30, mode: "edit", suiteKey: "cod-country-landing-30" },
@@ -1814,12 +1819,63 @@ function aiImageModelOptions(configured = {}, selectedModel = "") {
     ? AI_IMAGE_SUPPORTED_MODELS.filter((model) => !model.startsWith("acore/"))
     : AI_IMAGE_SUPPORTED_MODELS;
   return [...new Set([
+    ...(state.aiImages.modelCatalog?.models || []),
     ...configuredModels, ...fallbackModels, config.model, selectedModel,
   ].filter((model) => typeof model === "string" && model.trim()).map((model) => model.trim()))];
 }
 
 function aiImageDefaultModel() {
   return String(adLaunchOptions().aiImage?.model || AI_IMAGE_DEFAULT_MODEL).trim() || AI_IMAGE_DEFAULT_MODEL;
+}
+
+function renderAiImageModelCatalog() {
+  const button = $("#ai-image-model-refresh"), note = $("#ai-image-model-catalog-note");
+  if (!button || !note) return;
+  const catalog = state.aiImages.modelCatalog;
+  button.disabled = Boolean(state.aiImages.modelCatalogLoading);
+  button.textContent = button.disabled ? "读取中…" : "刷新上游模型";
+  note.textContent = button.disabled ? "正在读取 ChatGPT2API 模型目录，当前选择保留…"
+    : catalog ? `${catalog.message || "模型目录已读取"} 目录可见不代表已验证出图；仅自动识别 GPT Image / DALL·E 系列。`
+    : "从已配置的 ChatGPT2API 读取生图型号；刷新不提交生图任务。";
+}
+
+async function loadAiImageModels(silent = false, refresh = false) {
+  if (!state.auth.user || !canUseAiImages() || state.aiImages.modelCatalogLoading) return;
+  const user = state.auth.user;
+  state.aiImages.modelCatalogLoading = true;
+  renderAiImageModelCatalog();
+  try {
+    const payload = await api(`/api/sku-board/ai-image-models${refresh ? "?refresh=1" : ""}`);
+    if (state.auth.user !== user) return;
+    const incoming = payload.catalog;
+    if (!incoming || !Array.isArray(incoming.models)) throw new Error("模型目录响应格式异常，请重试");
+    state.aiImages.modelCatalog = {
+      ...incoming,
+      models: incoming.status === "ok" ? incoming.models : [...new Set([
+        ...(state.aiImages.modelCatalog?.models || []), ...incoming.models,
+      ])],
+    };
+    if (!silent) showToast(incoming.message || "上游模型目录已刷新");
+  } catch (error) {
+    if (state.auth.user !== user) return;
+    state.aiImages.modelCatalog = {
+      ...(state.aiImages.modelCatalog || {models: []}), status: "error",
+      message: `读取失败：${error.message}；已有选项和当前选择保留。`,
+    };
+    if (!silent) showToast(state.aiImages.modelCatalog.message);
+  } finally {
+    state.aiImages.modelCatalogLoading = false;
+    if (state.auth.user === user) {
+      const select = $("#ai-image-model");
+      if (select) {
+        const currentModel = select.value || aiImageActiveConversation()?.model || aiImageDefaultModel();
+        select.innerHTML = aiImageModelOptions(aiImageOptions().aiImage, currentModel)
+          .map(model => `<option value="${esc(model)}" ${model === currentModel ? "selected" : ""}>${esc(aiImageModelLabel(model))}</option>`).join("");
+        select.value = currentModel;
+      }
+      renderAiImageModelCatalog();
+    }
+  }
 }
 
 function aiImageConversationModelSelection(conversation = {}) {
@@ -1904,6 +1960,7 @@ async function loadAiImageConfig(silent = false) {
     state.aiImages.configLoading = false;
     setAiImageQuickEntryLoading(false);
     renderAiImagePanel();
+    if (!state.aiImages.modelCatalog && !state.aiImages.modelCatalogLoading) loadAiImageModels(true).catch(() => {});
     if (!silent) showToast(`AI 生图配置已加载 · Skill v${aiImageSkillConfig().version || "内置"}`);
     return payload;
   } catch (error) {
@@ -2063,6 +2120,28 @@ function aiImageSuiteConfig(value = {}) {
   const key = typeof value === "string" ? value : value?.suiteKey || "";
   const config = AI_IMAGE_SUITE_CONFIGS[AI_IMAGE_SUITE_KEY_ALIASES[key] || key] || null;
   if (!config || typeof value === "string") return config;
+  if (config.key === "jp-landing-page-25") {
+    const requestedCount = Number(value?.suiteCount || value?.count || config.count);
+    const count = (config.countOptions || []).includes(requestedCount) ? requestedCount : config.count;
+    if (count === config.count) return config;
+    const mainCount = Math.min(10, count);
+    const breakdown = `${mainCount} 张主图 + ${count - mainCount} 张详情图`;
+    return {
+      ...config,
+      count,
+      mainCount,
+      detailCount: count - mainCount,
+      label: `日本产品落地页 ${count}图`,
+      planTitle: `日本产品落地页 ${count}图品牌导演脚本`,
+      planHint: `读图分析 → 可编辑${count}页方案 → 可选3张试样 → 继续生成；统一商品、人物与视觉风格，每页独立构图`,
+      promptPlaceholder: `填写产品名称、全部颜色/规格、全部卖点、权威背书和特殊要求；系统会逐项保留原意、分析全部参考图并生成 ${count} 张日本落地页`,
+      monitor: {
+        ...config.monitor,
+        description: `监控${breakdown}、三层参考分析、日本市场调研、先成像后落字、人物硬约束、完整Prompt送达与本土化质检。`,
+        planLabel: breakdown,
+      },
+    };
+  }
   if (config.key === "cod-country-detail-12") {
     const requestedCount = Number(value?.suiteCount || value?.count || config.count);
     const count = AI_IMAGE_COD_DETAIL_COUNT_OPTIONS.includes(requestedCount) ? requestedCount : config.count;
@@ -2910,6 +2989,26 @@ function renderAiImageHealth() {
     button.textContent = health.loading ? "检测中..." : "检测服务";
   }
   renderAiImageNodeList(health);
+  renderAiImageModelCatalog();
+  renderAiImageModelRouting();
+}
+
+function summarizeAiImageNodes(health) {
+  const nodes = Array.isArray(health.nodes) ? health.nodes : [];
+  const ready = nodes.filter(node => ["ok", "warning"].includes(node.status)
+    && (!(Number(node.accountPoolTotal || 0) > 0) || Number(node.accountPoolReady || 0) > 0));
+  const unknown = nodes.filter(node => !node.status || node.status === "unknown").length;
+  const allReady = nodes.length > 0 && ready.length === nodes.length;
+  const status = allReady ? "ok" : ready.length || unknown ? "warning" : "error";
+  const message = ready.length
+    ? `当前 ${ready.length}/${nodes.length} 个节点可调度；${allReady ? "节点池检测正常。" : "异常或无额度节点已保留明细，自动调度会避开已确认故障的节点。"}`
+    : unknown ? "尚有节点待检测；当前未确认可调度节点，请先完成检测。"
+      : "当前没有可调度的生图节点；请恢复连接、鉴权或账号额度后重新检测。";
+  return {...health, status, message, nodeCount:nodes.length,
+    healthyNodeCount:ready.filter(node => node.status === "ok").length,
+    models:[...new Set(nodes.flatMap(node => Array.isArray(node.models) ? node.models : []))],
+    accountPoolTotal:nodes.reduce((sum,node) => sum + Number(node.accountPoolTotal || 0),0),
+    accountPoolReady:nodes.reduce((sum,node) => sum + Number(node.accountPoolReady || 0),0)};
 }
 
 async function loadAiImageHealth(silent = false, nodeId = "") {
@@ -2927,7 +3026,7 @@ async function loadAiImageHealth(silent = false, nodeId = "") {
       const merged = new Map(currentNodes.map((node) => [node.id, node]));
       (incoming.nodes || []).forEach((node) => merged.set(node.id, node));
       const nodes = [...merged.values()];
-      state.aiImages.health = {
+      state.aiImages.health = summarizeAiImageNodes({
         ...previous,
         ...incoming,
         nodes,
@@ -2938,9 +3037,12 @@ async function loadAiImageHealth(silent = false, nodeId = "") {
         accountPoolReady: nodes.reduce((sum, node) => sum + Number(node.accountPoolReady || 0), 0),
         loading: false,
         nodeLoadingId: "",
-      };
+      });
     } else {
-      state.aiImages.health = { ...incoming, loading: false, nodeLoadingId: "" };
+      state.aiImages.health = {
+        ...(incoming.nodes?.length ? summarizeAiImageNodes(incoming) : incoming),
+        loading: false, nodeLoadingId: "",
+      };
     }
     if (!silent) showToast(state.aiImages.health.message || "AI 生图服务检测完成");
   } catch (error) {
@@ -3214,6 +3316,11 @@ async function recoverRecentAiImageSuite(silent = false, runId = "") {
   }
   try {
     const activeConversation = aiImageActiveConversation();
+    if(typeof RobotSuiteBridge!=="undefined" && RobotSuiteBridge.bound(activeConversation)) {
+      await recoverRobotSuiteResults(activeConversation);
+      if(!silent)showToast(activeConversation.remoteSummary.message);
+      return activeConversation;
+    }
     const suiteRunId = runId || activeConversation?.suiteRunId || "";
     const previousRecoverySummary = activeConversation?.remoteSummary || {};
     const recoveryAttempt = silent ? Number(previousRecoverySummary.recoveryAttempt || 0) : 0;
@@ -3308,6 +3415,9 @@ function scheduleAiImageSuiteRecovery(conversation = {}) {
     aiImageRecoveryTimer = null;
   }
   const summary = conversation.remoteSummary || {};
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation) && !AplusWorkbench.remaining(conversation).length) {
+    summary.recoveryState="complete";summary.recoveryNextAt="";return;
+  }
   if (!state.auth.user || !aiImageSuiteActive(conversation) || !conversation.suiteRunId) return;
   const suiteConfig = aiImageSuiteConfig(conversation);
   const total = Number(suiteConfig?.count || conversation.suiteCount || conversation.count || 0);
@@ -3736,6 +3846,7 @@ function renderAiImageForm() {
   $("#ai-image-model").innerHTML = aiImageModelOptions(options.aiImage, currentModel)
     .map((model) => `<option value="${esc(model)}" ${model === currentModel ? "selected" : ""}>${esc(aiImageModelLabel(model))}</option>`)
     .join("");
+  renderAiImageModelRouting();
   if ($("#ai-image-quality")) $("#ai-image-quality").value = currentQuality;
   if ($("#ai-image-size")) $("#ai-image-size").value = currentSize;
   const intentField = $("#ai-image-intent");
@@ -3781,7 +3892,7 @@ function renderAiImageForm() {
     ? "描述蒙版区域要改成什么，例如：把背景换成东京街景，衣服保持不变"
     : "用中文描述画面、模特、场景和要突出的卖点";
   const promptReady = aiImagePromptIsStructured(nextPrompt);
-  $("#ai-image-prompt-meta").textContent = `${promptReady ? "已编译" : "待编译"} · ${nextPrompt.length} 字符`;
+  $("#ai-image-prompt-meta").textContent = `${conversation.verbatimPrompt ? "按原文直接生图" : promptReady ? "已编译" : "待编译"} · ${nextPrompt.length} 字符`;
   const countrySummary = aiImageCodCountryActive(conversation) ? ` · ${aiImageCodCountryConfig(currentCountry).label}` : "";
   const codHookTypeSummary = codHookActive ? ` · ${currentCodHookType.label}` : "";
   const directorModeLabel = suiteActive ? AI_IMAGE_DIRECTOR_MODES.find((mode) => mode.key === aiImageDirectorMode(conversation))?.label || "极速生成" : "";
@@ -3868,6 +3979,10 @@ function createAiImageConversation(seed = {}) {
     suiteRunId: seed.suiteRunId ?? state.aiImages.suiteRunId ?? "",
     suitePlanVersion: seed.suitePlanVersion ?? state.aiImages.suitePlanVersion ?? "",
     suitePages: seed.suitePages || [],
+    jp25Workbench: JP25Workbench.newTaskSettings(seed.jp25Workbench, state.aiImages.jp25ReferenceMode || aiImageActiveConversation()?.jp25Workbench?.referenceMode),
+    aplusWorkbench: seed.aplusWorkbench || null,
+    aplusPlannedSettings: seed.aplusPlannedSettings || "",
+    aplusHistory: seed.aplusHistory || [],
     suitePlanSignature: seed.suitePlanSignature || "",
     directorMode: seed.directorMode || state.aiImages.directorMode || "fast",
     generationProfile: seed.generationProfile || state.aiImages.generationProfile || "standard",
@@ -3880,6 +3995,12 @@ function createAiImageConversation(seed = {}) {
     userIntent: seed.userIntent || "",
     compiledIntent: seed.compiledIntent || "",
     promptManuallyEdited: Boolean(seed.promptManuallyEdited),
+    verbatimPrompt: Boolean(seed.verbatimPrompt),
+    sourcePromptText: seed.sourcePromptText || "",
+    sourcePromptAuthoringVersion: seed.sourcePromptAuthoringVersion || "",
+    referenceContextAdded: Boolean(seed.referenceContextAdded),
+    sourcePromptPage: seed.sourcePromptPage || 0,
+    sourcePromptTask: seed.sourcePromptTask || "",
     skillId: skill.id || "gpt-image2-sosove",
     skillVersion: skill.version || "内置",
     materials: [],
@@ -3930,10 +4051,28 @@ function syncAiImageStateFromConversation(conversation) {
 }
 
 function aiImageConversationTitle(conversation = {}) {
+  if (conversation.verbatimPrompt && conversation.title) return conversation.title;
   const product = aiImageOptions().products.find((item) => item.sku === conversation.productSku);
   if (conversation.templateKey === "virtualTryOn" && !conversation.userIntent && !product?.title) return "模特换装/搭配";
   const source = (conversation.userIntent || product?.title || conversation.prompt || conversation.title || "新的生图任务").trim();
   return source.length > 24 ? `${source.slice(0, 24)}...` : source;
+}
+
+function aiImagePlanningFailureState(conversation, error) {
+  const message = String(error?.message || error || "");
+  const stats = conversation.director?.creativePassStats || {};
+  const suiteTotal = Number(aiImageSuiteConfig(conversation)?.count || 25);
+  const progress = message.match(/七层Prompt\s+(\d+)\s*\/\s*(\d+)\s*页/);
+  const failed = message.match(/(?:未通过页[，,]?\s*等待修正|等待修正)[：:]\s*([\d,、\s]+)/);
+  const reported = progress && failed ? {semanticReviewVersion:"server-pending",semanticReviewedPages:Number(progress[1]),
+    semanticBlockedPages:failed[1].split(/[,、\s]+/).map(Number).filter(n=>n>=1&&n<=suiteTotal)} : null;
+  const activeStats = reported || stats;
+  const pending = conversation.suiteKey === "jp-landing-page-25" && activeStats.semanticReviewVersion
+    && activeStats.semanticBlockedPages?.length && conversation.suitePages?.length === suiteTotal
+    && /七层Prompt|策划尚未完成|语义检查|继续策划/.test(message)
+    && !/HTTP\s*[45]\d\d|网络|连接失败|超时|timeout|输出额度|未返回方案/i.test(message);
+  return pending ? {status:"planned",reviewStats:activeStats,message:`方案待修正：${Number(activeStats.semanticReviewedPages) || 0}/${suiteTotal} 页已通过；继续策划仅修正问题页`}
+    : {status:"error",message:message.includes("策划进度已保存") ? "策划进度已保存，等待继续" : "套图策划失败"};
 }
 
 function aiImageStatusText(options, conversation = {}) {
@@ -3943,7 +4082,9 @@ function aiImageStatusText(options, conversation = {}) {
   const taskLabel = suiteConfig ? `${suiteConfig.label}${countryLabel ? ` · ${countryLabel}` : ""}` : conversation.templateKey === "virtualTryOn" ? "模特换装/搭配" : mode;
   const unit = suiteConfig?.unit || "张";
   if (conversation.status === "planning") return `${taskLabel}正在分析商品与编排分镜`;
-  if (conversation.status === "planned") return `${taskLabel}方案已就绪，等待确认`;
+  if (conversation.status === "planned") return conversation.director?.creativePassStats?.semanticBlockedPages?.length
+    ? `${taskLabel}方案待修正（${Number(conversation.director.creativePassStats.semanticReviewedPages) || 0}/${suiteConfig?.count || 25} 页已通过）`
+    : `${taskLabel}方案已就绪，等待确认`;
   if (conversation.status === "sampled") return conversation.remoteSummary?.message || "3 张试样已就绪";
   if (conversation.status === "generating") return conversation.remoteSummary?.message || `${taskLabel}生成中 ${conversation.count || 1} ${unit}`;
   if (conversation.status === "done") return `${taskLabel}已生成 ${conversation.materials?.length || 0} ${unit}`;
@@ -3977,7 +4118,9 @@ function renderAiImageSidebar() {
       const active = conversation.id === state.aiImages.activeId;
       const count = conversation.materials?.length || 0;
       const suiteConfig = aiImageSuiteConfig(conversation);
-      const badge = conversation.status === "generating" ? "生成中" : conversation.status === "error" ? "失败" : count ? `${count}${suiteConfig?.unit || "张"}` : "草稿";
+      const semanticPending = ["error","planned"].includes(conversation.status)
+        && aiImagePlanningFailureState(conversation, conversation.error || "AI 策划尚未完成").status === "planned";
+      const badge = conversation.status === "generating" ? "生成中" : semanticPending ? "待修正" : conversation.status === "error" ? "失败" : count ? `${count}${suiteConfig?.unit || "张"}` : "草稿";
       const countryLabel = aiImageCodCountryActive(conversation) ? aiImageCodCountryConfig(conversation.suiteCountry || "KR").label : "";
       const modeLabel = suiteConfig ? `${suiteConfig.label}${countryLabel ? ` · ${countryLabel}` : ""}` : aiImageModeLabel(conversation.mode || "text");
       return `
@@ -4011,7 +4154,8 @@ function renderAiImageSizePresets(currentSize, suiteConfig = null) {
 function renderAiImageCountPresets(currentCount, maxCount = 10, suiteConfig = null, fixedCountLabel = "") {
   const container = $("#ai-image-count-presets");
   if (!container) return;
-  container.classList.toggle("cod-count-options", Boolean(suiteConfig?.countConfigurable));
+  container.classList.toggle("suite-count-options", Boolean(suiteConfig?.countConfigurable));
+  container.classList.toggle("cod-count-options", Boolean(suiteConfig?.countConfigurable && suiteConfig.key !== "jp-landing-page-25"));
   container.classList.toggle("landing-count-options", false);
   if (fixedCountLabel) {
     container.innerHTML = `<button class="ai-image-count active" type="button" disabled>${esc(fixedCountLabel)}</button>`;
@@ -4086,7 +4230,15 @@ function aiImagePreflight(conversation) {
   let blocked = false;
   if (suiteActive) items.push({ tone: "ok", label: `${suiteConfig.count}${suiteConfig.unit}顺序已锁定 · ${suiteConfig.size}` });
   const activeTemplate = aiImageTemplateConfig(conversation.templateKey || "");
-  if (activeTemplate?.promptSkill === "linkfox-aigc-imagegen-cloth") {
+  const aplusActive = typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation);
+  if (aplusActive) {
+    const check = AplusWorkbench.preflight(conversation);
+    items.push({tone:check.problem?"error":"ok",label:check.textDesign?"商品按文字设计 · 人物仅控制身份":`商品原图 ${check.products} 张 · 待识别 ${check.unknown} 张`});
+    items.push({tone:"ok",label:"逐页图源 · 完整摄影稿 · 真实字体图文排版"});
+    items.push({tone:"ok",label:"970×600横图素材 · 先做方案再试样"});
+    if (check.problem) {items.push({tone:"error",label:check.problem});blocked=true;}
+  }
+  if (!aplusActive && activeTemplate?.promptSkill === "linkfox-aigc-imagegen-cloth") {
     const runtime = aiImageLinkfoxRuntime();
     const runtimeLabel = runtime.ready
       ? `Linkfox A+ Skill 已加载 · ${runtime.type || activeTemplate.promptSkillType || "STANDARD_APLUS"}`
@@ -4110,6 +4262,8 @@ function aiImagePreflight(conversation) {
     items.push({ tone: productReady ? "ok" : "error", label: productReady ? "衣服产品图已添加" : "缺少衣服产品图" });
     items.push({ tone: personReady ? "ok" : "error", label: personReady ? "模特图片已添加" : "缺少模特图片" });
     blocked = blocked || !productReady || !personReady;
+  } else if (aplusActive) {
+    // A person photograph is never counted as a product original.
   } else if (mode === "edit") {
     const ready = references.length >= 1;
     items.push({ tone: ready ? "ok" : "error", label: ready ? `${suiteActive ? "产品主图" : "参考图"} ${references.length} 张` : suiteActive ? "缺少产品主图" : "缺少参考图" });
@@ -4132,7 +4286,7 @@ function aiImagePreflight(conversation) {
     items.push({ tone: "error", label: "填写创作需求" });
     blocked = true;
   } else {
-    items.push({ tone: promptCurrent ? "ok" : "warning", label: promptCurrent ? "专业提示词已更新" : "生成时自动更新提示词" });
+    items.push({ tone: !aplusActive && conversation.verbatimPrompt || promptCurrent ? "ok" : "warning", label: !aplusActive && conversation.verbatimPrompt ? (conversation.referenceContextAdded ? (conversation.sourcePromptAuthoringVersion === "jp25-continuous-v1" ? "导演原文 · 附参考用途说明" : "已审核正文 · 附参考用途说明") : "使用本页完整提示词") : promptCurrent ? "专业提示词已更新" : "生成时自动更新提示词" });
   }
   return { items, blocked };
 }
@@ -4144,6 +4298,7 @@ function renderAiImagePreflight(conversation) {
   container.innerHTML = status.items.map((item) => `<span class="ai-image-preflight-item ${esc(item.tone)}">${esc(item.label)}</span>`).join("");
   const button = $("#ai-image-generate-btn");
   if (button && conversation.status !== "generating") button.disabled = status.blocked;
+  if (button && typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation) && !["planning","generating"].includes(conversation.status)) button.textContent = "只做 A+ 方案";
 }
 
 function renderAiImageModes(conversation) {
@@ -4183,6 +4338,10 @@ function aiImageJp25CompanyPromptStatus(pages = [], expectedCount = 25) {
   (Array.isArray(pages) ? pages : []).forEach((page) => {
     const pageNumber = Number(page?.page || 0);
     const layers = page?.visualEnhancement?.companyPromptLayers || {};
+    if (page?.jp25AuthoringVersion === "jp25-continuous-v1") {
+      if (pageNumber >= 1 && pageNumber <= expected && JP25Workbench.promptReady(page)) readyPages.add(pageNumber);
+      return;
+    }
     if (
       pageNumber >= 1
       && pageNumber <= expected
@@ -4265,6 +4424,11 @@ function aiImageCodCompanyPromptStatus(pages = [], expectedCount = 30) {
 }
 
 function aiImageCompanyPromptStatus(pages = [], expectedCount = 25, suiteKey = "") {
+  if (typeof RobotSuiteBridge !== "undefined" && pages.some(p=>p.robotPipelineVersion)) return RobotSuiteBridge.status(pages, expectedCount);
+  if (suiteKey === "amazon-jp-aplus-9" && pages.some(p=>p.aplus)) {
+    const enabled=pages.filter(p=>p.aplus?.enabled),missing=enabled.filter(p=>!p.aplus.prompt?.startsWith('Create ')).map(p=>p.page);
+    return {ready:enabled.length>0&&!missing.length,readyCount:enabled.length-missing.length,missingPages:missing,promptSource:'remote-aplus-director'};
+  }
   return ["cod-country-landing-30", "cod-country-detail-12"].includes(suiteKey)
     ? aiImageCodCompanyPromptStatus(pages, expectedCount)
     : aiImageJp25CompanyPromptStatus(pages, expectedCount);
@@ -4277,6 +4441,10 @@ function renderAiImageDirectorModes(conversation) {
   strip.hidden = !suiteActive;
   if (!suiteActive) {
     strip.innerHTML = "";
+    return;
+  }
+  if (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.shouldUse(conversation)) {
+    strip.innerHTML='<span>提示词策划</span><div><button class="active" type="button"><strong>视觉机器人</strong><small>读图 → 全局风格 → 逐张方案 → 实际提示词</small></button></div>';
     return;
   }
   const current = aiImageDirectorMode(conversation);
@@ -4357,14 +4525,31 @@ function aiImageGenerationNodes(conversation = ensureAiImageConversation()) {
   const configuredNodes = adLaunchOptions().aiImage?.nodes || [];
   const provider = aiImageModelProvider(conversation.model || state.aiImages.model || aiImageDefaultModel());
   const matchesProvider = (node) => String(node?.provider || "chatgpt2api") === provider;
+  const model = conversation.model || state.aiImages.model || aiImageDefaultModel();
+  const matchesModel = (node) => model !== "codex-gpt-image-2" || (Array.isArray(node.models) && node.models.includes(model));
   if (healthNodes.length) {
-    const healthyNodes = healthNodes.filter((node) => node && node.id && matchesProvider(node) && ["ok", "warning"].includes(String(node.status || "").toLowerCase()));
+    const healthyNodes = healthNodes.filter((node) => node && node.id && matchesProvider(node) && matchesModel(node) && ["ok", "warning"].includes(String(node.status || "").toLowerCase()));
     if (healthyNodes.length) return healthyNodes;
+    if (model === "codex-gpt-image-2") return [];
   }
-  return configuredNodes.filter((node) => node && node.id && matchesProvider(node));
+  return configuredNodes.filter((node) => node && node.id && matchesProvider(node) && matchesModel(node));
+}
+
+function renderAiImageModelRouting() {
+  const note = $("#ai-image-model-routing");
+  if (!note) return;
+  const conversation = aiImageActiveConversation() || state.aiImages;
+  const codex = conversation.model === "codex-gpt-image-2";
+  note.hidden = !codex;
+  if (!codex) return;
+  const nodes = aiImageGenerationNodes(conversation);
+  note.textContent = nodes.length
+    ? `Codex 已确认节点：${nodes.map(node => node.name || node.id).join("、")}。逐张排队生成；其余节点不参与。连通检测不代表实际出图成功。`
+    : "尚未确认支持 Codex 的可用节点，请点击检测服务。服务端会核对模型目录，不会切换到其他模型。";
 }
 
 function aiImageGenerationWorkerCount(conversation = {}, pageCount = 1) {
+  if ((conversation.model || state.aiImages.model || aiImageDefaultModel()) === "codex-gpt-image-2") return 1;
   const profile = aiImageGenerationProfile(conversation);
   const nodes = aiImageGenerationNodes(conversation);
   const nodeCount = Math.max(1, nodes.length || Number(state.aiImages.health?.healthyNodeCount || 0) || 1);
@@ -4400,8 +4585,27 @@ function aiImageCodSuiteNeedsPlanRefresh(conversation = {}, suiteConfig = {}) {
     && conversation.suitePlanVersion !== suiteConfig?.planVersion;
 }
 
+function aiImageSuitePlanningInputs(conversation, prompt = "", intent = "") {
+  const originals = conversation.referenceImages || [];
+  if (conversation.suiteKey !== "jp-landing-page-25") return { prompt, references: originals };
+  // AI classification is a planning result, not a new user instruction. Image
+  // submissions still use the resolved originals retained on conversation.
+  const references = originals.map(reference => reference.roleSource === "ai-director"
+    ? { ...reference, role: "auto", roleSource: "auto" } : reference);
+  if (originals.some(reference => reference.roleSource === "ai-director")
+      && aiImagePromptIsStructured(prompt) && !conversation.promptManuallyEdited) {
+    prompt = aiImageTemplatePrompt(conversation.templateKey || "main", aiImageProductBySku(conversation.productSku),
+      Boolean(references.length), { mode: conversation.mode || "text", size: conversation.size || "1500x2000",
+        userIntent: intent || conversation.userIntent || "", lockLevel: conversation.lockLevel || "strict",
+        country: conversation.suiteCountry || "KR", codHookType: conversation.codHookType || "hook", referenceRoles: references });
+  }
+  return { prompt, references };
+}
+
 function aiImageSuitePlanSignature(conversation, prompt = "", intent = "") {
-  const references = (conversation.referenceImages || []).map((reference, index) => ({
+  const planning = typeof aiImageSuitePlanningInputs === "function"
+    ? aiImageSuitePlanningInputs(conversation, prompt, intent) : { prompt, references: conversation.referenceImages || [] };
+  const references = planning.references.map((reference, index) => ({
     index,
     name: reference.name || "",
     size: Number(reference.size || reference.file?.size || 0),
@@ -4418,9 +4622,10 @@ function aiImageSuitePlanSignature(conversation, prompt = "", intent = "") {
     size: conversation.size || "",
     directorModel: state.aiImages.director?.model || "",
     directorMode: aiImageDirectorMode(conversation),
+    ...(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation) ? {aplusWorkbench:AplusWorkbench.normalize(conversation.aplusWorkbench)} : {}),
     ...(conversation.suiteKey === "jp-landing-page-25" && typeof JP25Workbench !== "undefined"
       && Object.keys(JP25Workbench.globals(conversation)).length ? { jp25Locks: JP25Workbench.globals(conversation) } : {}),
-    prompt: String(prompt || "").trim(),
+    prompt: String(planning.prompt || "").trim(),
     intent: String(intent || "").trim(),
     references,
   });
@@ -4490,11 +4695,14 @@ function renderAiImageTemplates(conversation) {
 
 function applyAiImageTemplate(templateKey) {
   const template = aiImageTemplateOptions().find((item) => item.key === templateKey) || aiImageTemplateOptions()[0] || AI_IMAGE_PROMPT_TEMPLATES[0];
-  const conversation = ensureAiImageConversation();
+  let conversation = ensureAiImageConversation();
+  const forkAplus = template.key === "amazonAplus" && Boolean(conversation.verbatimPrompt || conversation.sourcePromptText
+    || conversation.materials?.length || (conversation.suiteKey && conversation.suiteKey !== template.suiteKey));
+  if (forkAplus) conversation = createAiImageConversation(AplusWorkbench.forkSeed(conversation,state.aiImages.conversations));
   const skill = aiImageSkillConfig();
   const product = aiImageProductBySku(conversation.productSku || $("#ai-image-product")?.value || "");
   const rawPrompt = (conversation.prompt || $("#ai-image-prompt")?.value || "").trim();
-  const userIntent = $("#ai-image-intent")?.value.trim() || conversation.userIntent || (aiImagePromptIsStructured(rawPrompt) ? "" : rawPrompt);
+  const userIntent = forkAplus ? conversation.userIntent : $("#ai-image-intent")?.value.trim() || conversation.userIntent || (aiImagePromptIsStructured(rawPrompt) ? "" : rawPrompt);
   if (template.mode) conversation.mode = template.mode;
   conversation.suiteKey = template.suiteKey || "";
   conversation.suiteCount = template.suiteKey ? template.count : 0;
@@ -4540,6 +4748,12 @@ function applyAiImageTemplate(templateKey) {
   conversation.skillId = skill.id || "gpt-image2-sosove";
   conversation.skillVersion = skill.version || "内置";
   conversation.templateKey = template.key;
+  if (template.key === "amazonAplus") {
+    conversation.aplusWorkbench = AplusWorkbench.normalize(conversation.aplusWorkbench);
+    conversation.verbatimPrompt = false; conversation.sourcePromptText = "";
+    conversation.sourcePromptAuthoringVersion = ""; conversation.sourcePromptTask = ""; conversation.sourcePromptPage = 0;
+    conversation.referenceContextAdded = false;
+  }
   conversation.size = template.size || conversation.size || "1024x1024";
   conversation.count = template.count || conversation.count || 1;
   if (template.key === "poster" || conversation.suiteKey) conversation.quality = "high";
@@ -4832,7 +5046,9 @@ function applyAiImageResolvedReferenceBindings(conversation, bindings = []) {
 function setAiImageReferenceRole(id, roleKey) {
   const conversation = ensureAiImageConversation();
   const referenceIndex = (conversation.referenceImages || []).findIndex((reference) => reference.id === id);
-  if (referenceIndex < 0 || (referenceIndex === 0 && conversation.templateKey === "codHook") || !AI_IMAGE_REFERENCE_ROLES.some((role) => role.key === roleKey)) return;
+  // Every reference, including the first, shows a correction select in suites
+  // and COD hook, so every reference accepts the chosen role.
+  if (referenceIndex < 0 || !AI_IMAGE_REFERENCE_ROLES.some((role) => role.key === roleKey)) return;
   conversation.referenceImages[referenceIndex].role = roleKey;
   conversation.referenceImages[referenceIndex].roleSource = roleKey === "auto" ? "auto" : "manual";
   invalidateAiImageCodHookProductAnalysis(conversation);
@@ -4999,6 +5215,7 @@ function removeAiImageReference(id) {
 
 function clearAiImageReferences() {
   const conversation = ensureAiImageConversation();
+  if(conversation.robotBridge)conversation.robotBridge.referencesCleared=true;
   (conversation.referenceImages || []).forEach((item) => {
     if (item.previewDataUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewDataUrl);
   });
@@ -5107,6 +5324,7 @@ function aiImagePersistedConversation(conversation = {}) {
   }));
   return {
     ...conversation,
+    knowledgeArchiving: false,
     materials,
     previewDataUrls: materials.map((material) => material.previewDataUrl || material.previewUrl || ""),
     referenceImages: [],
@@ -5120,11 +5338,11 @@ function aiImagePersistedConversation(conversation = {}) {
 function persistAiImageState() {
   try {
     const conversations = (state.aiImages.conversations || [])
-      .slice(0, AI_IMAGE_STATE_MAX_CONVERSATIONS)
       .map(aiImagePersistedConversation);
     localStorage.setItem(AI_IMAGE_STATE_STORAGE_KEY, JSON.stringify({
       version: AI_IMAGE_STATE_STORAGE_VERSION,
       activeId: state.aiImages.activeId || "",
+      jp25ReferenceMode: state.aiImages.jp25ReferenceMode || aiImageActiveConversation()?.jp25Workbench?.referenceMode || "productCopy",
       conversations,
     }));
   } catch (error) {
@@ -5138,7 +5356,6 @@ function restoreAiImageState() {
     if (!stored || stored.version !== AI_IMAGE_STATE_STORAGE_VERSION || !Array.isArray(stored.conversations)) return false;
     const conversations = stored.conversations
       .filter((item) => item && typeof item === "object" && String(item.id || "").startsWith("ai-"))
-      .slice(0, AI_IMAGE_STATE_MAX_CONVERSATIONS)
       .map((item) => {
         const materials = Array.isArray(item.materials) ? item.materials.map(aiImagePersistedMaterial) : [];
         const interruptedJp25Plan = item.suiteKey === "jp-landing-page-25" && item.status === "planning";
@@ -5173,6 +5390,8 @@ function restoreAiImageState() {
       });
     if (!conversations.length) return false;
     state.aiImages.conversations = conversations;
+    state.aiImages.jp25ReferenceMode = ["textDesign", "productCopy"].includes(stored.jp25ReferenceMode)
+      ? stored.jp25ReferenceMode : conversations.find(c => c.suiteKey === "jp-landing-page-25")?.jp25Workbench?.referenceMode || "productCopy";
     state.aiImages.activeId = conversations.some((item) => item.id === stored.activeId) ? stored.activeId : conversations[0].id;
     syncAiImageStateFromConversation(aiImageActiveConversation());
     return true;
@@ -5191,10 +5410,38 @@ function revokeAiImageReferenceUrls(conversation) {
 
 function aiImageErrorDiagnosis(message = "") {
   const lower = String(message || "").toLowerCase();
+  if (lower.includes('image_model_unavailable') || lower.includes('image_model_unconfirmed')
+      || lower.includes('未能确认支持模型') || lower.includes('当前节点不支持所选模型')) {
+    const unconfirmed=lower.includes('image_model_unconfirmed') || lower.includes('未能确认支持模型');
+    return {
+      title:unconfirmed ? '生图模型目录待确认' : '所选生图模型未在节点目录中',
+      reason:unconfirmed ? '模型目录查询未确认成功；尚未提交图片生成请求。' : '节点目录已响应，但没有列出所选模型；尚未提交图片生成请求。',
+      advice:['现有策划、提示词和参考图保留，无需重新策划',
+        unconfirmed ? '检查节点鉴权和连接，再点击检测服务' : '手动选择目录中列出的模型，或修复所选模型的服务端后重新检测',
+        '目录可见只代表声明支持，恢复后先测试单张；面板不会自动换用其他模型'],
+      actions:[],
+    };
+  }
+  if (lower.includes("conversation id missing") || lower.includes("failed channel verification") || lower.includes("上游会话被拦截")) {
+    return {
+      title: "导演接口的上游会话被拦截",
+      reason: "导演网关未通过上游会话或客户端渠道校验；当前分析与提示词策划尚未完成。",
+      advice: ["请导演接口服务方检查上游授权、会话和协议兼容，或换用已验证可用的导演接口", "同一故障接口换模型名称不能保证恢复，请先测试连接", "商品资料、已完成阶段和参考图保留，无需删除重建任务"],
+      actions: [],
+    };
+  }
+  if (String(message).includes("方案待修正")) {
+    return {title:"方案待修正",reason:"部分页面的场景或证据需要调整，产品分析与已通过页面已保留。",
+      advice:["点击只做方案或继续策划，补修问题页","全部通过后再进入图片生成"],actions:["retry"]};
+  }
   if (String(message).includes('产品身份待确认')) {
     return {title:'AI 策划待续接',reason:'这是旧版确认提示，该暂停步骤已移除。',
       advice:['点击继续策划，复用已保存的产品分析',
         '原任务和已生成图片保留；商品补充信息可继续填写在原始需求中'],actions:['retry']};
+  }
+  if (/机器人方案[：:][\s\S]*(?:待补页|本轮已保留|字段|提示词尚未齐全|缺失页)/.test(String(message))) {
+    return {title:'机器人提示词策划待补全',reason:'这是逐页提示词字段校验，不是浏览器同步或生图节点故障。已完成页保留。',
+      advice:['重新加载修复版本后，继续策划会优先补正失败页','已保存的产品分析与全局风格继续复用','方案齐全后，再选择试样或生成图片'],actions:['robot-plan']};
   }
   if (aiImageSavedPlanError(message)) {
     return {
@@ -5210,6 +5457,22 @@ function aiImageErrorDiagnosis(message = "") {
       reason: '这是分析或提示词策划阶段，不是图片生成节点故障；已完成阶段和页面会保留。',
       advice: ['点击继续策划，只处理缺失部分', '无需重新分析产品或恢复远端图片', '若持续发生，请检查 AI 导演节点的实际错误'],
       actions: ['retry'],
+    };
+  }
+  if (lower.includes("no_available_account")) {
+    return {
+      title: "当前模型暂无可用生图账号",
+      reason: "节点已接收请求，但没有可分配给当前模型的账号；总账号数和总额度不能代表 Codex 可用容量。",
+      advice: ["等待正在执行的图片完成后重试单张", "在对应节点后台检查 Codex 来源账号的授权、启用状态和并发占用", "原方案和参考图保留，无需重新策划"],
+      actions: ["retry"],
+    };
+  }
+  if (lower.includes("image generation tool encountered an error")) {
+    return {
+      title: "上游生图工具执行失败",
+      reason: "请求已提交到生图服务，但上游工具没有返回图片；接口连通和账号池有额度仍需以实际出图结果为准。",
+      advice: ["已通过的方案会保留，无需重新策划", "查看对应生图服务后台的任务错误，服务恢复后先试少量图片"],
+      actions: ["retry"],
     };
   }
   const activeConversation = aiImageActiveConversation() || {};
@@ -5434,7 +5697,7 @@ function renderAiImageErrorBlock(message = "", conversation = aiImageActiveConve
     ? ["recover-hook", ...diagnosis.actions.filter((action) => action !== "recover-suite")]
     : diagnosis.actions;
   const actionButtons = actions.map((action) => {
-    const labels = { retry: "重试", "count-one": "改成1张", "clear-reference": "清空参考图", "recover-suite": "恢复远端套图", "recover-hook": "找回已生成图片" };
+    const labels = { "robot-plan":"继续策划（只补缺页）", retry: "重试", "count-one": "改成1张", "clear-reference": "清空参考图", "recover-suite": "恢复远端套图", "recover-hook": "找回已生成图片" };
     if (diagnosis.title.startsWith('AI 策划')) labels.retry = '继续策划';
     const busy = action === "recover-hook" && aiImageCodHookRecoveryRequest?.conversationId === conversation.id;
     return `<button class="ghost-btn" type="button" data-ai-error-action="${esc(action)}"${busy ? " disabled" : ""}>${esc(busy ? "正在查询已保存图片…" : labels[action] || action)}</button>`;
@@ -5750,6 +6013,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
       : `成图后按 ${Number(directorConfig.reviewThreshold || 78)} 分检查`
     : generationProfile.review === "off" ? "极速策略：跳过成图质检" : "管理员已关闭";
   const creativeStats = directorRun.creativePassStats || {};
+  const continuousAuthor = jpCreativeDirector && creativeStats.authoringVersion === "jp25-continuous-v1";
   const creativeRequestedPages = Math.max(1, Number(creativeStats.requestedPages || suiteConfig.count || 25));
   const creativeRefinedPages = Math.max(
     0,
@@ -5777,7 +6041,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
   );
   const companyEffectComplete = jpCreativeDirector ? aiAuthoredPromptComplete : creativePassComplete;
   const companyEffectRunning = Boolean(directorRun.companyEffectMode && directorRun.status === "running");
-  const companyEffectValue = !directorRun.companyEffectMode
+  const companyEffectValue = continuousAuthor ? `${aiAuthoredPromptPages}/${creativeRequestedPages} 页连续导演完整提示词` : !directorRun.companyEffectMode
     ? "当前使用稳定模式"
     : companyEffectRunning
     ? "正在执行逐页二次导演"
@@ -5788,7 +6052,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
     : creativeRefinedPages > 0
     ? `${creativeRefinedPages}/${creativeRequestedPages}页远程优化，其余使用本地摄影预演`
     : `远程导演异常，${creativeRequestedPages}页使用本地摄影预演`;
-  const companyEffectHint = !directorRun.companyEffectMode
+  const companyEffectHint = continuousAuthor ? "同一导演保留整套需求与前批结果，连续安排画面和原始日文；格式错误交回原作者修正。" : !directorRun.companyEffectMode
     ? "启用公司效果模式后执行逐页视觉导演"
     : companyEffectRunning
     ? jpCreativeDirector ? "线上读图后规划整套摄影方案，再由各批次共享方案创作七层Prompt" : "正在分批优化成片概念、焦段、光线、百分比分区与模块位置"
@@ -5881,8 +6145,12 @@ function renderAiImageDirectorMonitor(conversation = {}) {
       {
         tone: generationReferences.length ? "ready" : "warning",
         label: "生图参考路由",
-        value: `${generationReferences.length} 张可送达 · 商品${Number(generationReferenceCounts.product || 0)} / 细节${Number(generationReferenceCounts.detail || 0)} / 上身${Number(generationReferenceCounts.usage || 0)} / 人物${Number(generationReferenceCounts.person || 0)}`,
-        hint: "第1/12/25页使用完整商品色源；人物页复用同一身份；细节与场景页按证据角色补图",
+        value: conversation.jp25Workbench?.referenceMode === "textDesign"
+          ? `${generationReferences.length} 张可选 · 人物${Number(generationReferenceCounts.person || 0)} / 版式与风格${generationReferences.length - Number(generationReferenceCounts.person || 0)}`
+          : `${generationReferences.length} 张可送达 · 商品${Number(generationReferenceCounts.product || 0)} / 细节${Number(generationReferenceCounts.detail || 0)} / 上身${Number(generationReferenceCounts.usage || 0)} / 人物${Number(generationReferenceCounts.person || 0)}`,
+        hint: conversation.jp25Workbench?.referenceMode === "textDesign"
+          ? (continuousAuthor ? "版式与场景由导演读取分析；出图只带指定人物参考，无人页按文字生成，减少串入参考商品" : "商品按文字设计；人物页发送身份照与1张风格参考，无人页只发送风格参考；关键词匹配优先")
+          : "首页、配色页与末页使用完整商品色源；人物页复用同一身份；细节与场景页按证据角色补图",
       },
       {
         tone: productDnaColors.length ? "ready" : planReady ? "warning" : "waiting",
@@ -5904,7 +6172,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
       },
       ...(jpCreativeDirector ? [{
         tone: companyEffectRunning ? "active" : aiAuthoredPromptComplete ? "ready" : aiAuthoredPromptPages > 0 ? "warning" : planReady ? "warning" : "waiting",
-        label: "AI逐页七层Prompt",
+        label: continuousAuthor ? "连续导演完整提示词" : "AI逐页七层Prompt",
         value: companyEffectRunning
           ? "正在逐页创作完整摄影Prompt"
           : aiAuthoredPromptComplete
@@ -5914,9 +6182,15 @@ function renderAiImageDirectorMonitor(conversation = {}) {
           : planReady
           ? "线上逐页Prompt尚未就绪"
           : "等待产品与参考图分析",
-        hint: aiAuthoredPromptComplete
+        hint: continuousAuthor ? "完整创意描述、原日文文案与人物/语言约束一起送达；成图效果需看试样。" : aiAuthoredPromptComplete
           ? "任务锚定 → 情绪 → 成片叙事 → 排版文案 → HEX配色 → 日本编辑风格 → 冻结层"
-          : "25/25页七层Prompt齐全后才会提交生图，旧摄影预演不会进入新任务",
+          : `${suiteConfig.count}/${suiteConfig.count}页七层Prompt齐全后才会提交生图，旧摄影预演不会进入新任务`,
+      }] : []),
+      ...(creativeStats.suiteDirectionVersion ? [{
+        tone: Number(creativeStats.directionPages) === suiteConfig.count ? "ready" : "waiting",
+        label: "整套画面编排",
+        value: `${Number(creativeStats.directionPages) || 0}/${suiteConfig.count} 页构图与文案安排`,
+        hint: "同一导演先协调整套表现形式，再按本页任务写完整提示词；每页可展开查看",
       }] : []),
       {
         tone: moduleBlueprintPages.length === suiteConfig.count ? "ready" : planReady ? "warning" : "waiting",
@@ -5925,7 +6199,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
         hint: "每个模块明确 Visual / Content / Position / Weight / Container",
       },
       {
-        tone: companyEffectSuite || suiteConfig.planVersion === "director-v35-editorial-craft-source-complete" ? "ready" : "waiting",
+        tone: companyEffectSuite || suiteConfig.planVersion === "director-v52-suite-direction" ? "ready" : "waiting",
         label: companyEffectSuite && !jpCreativeDirector ? "平台内容 Prompt 执行" : "逐字卖点 Prompt 执行",
         value: companyEffectSuite && !jpCreativeDirector ? "模块内容合同 · 独立摄影 Brief" : "原文卖点合同 · 单页最高 64000 字符",
         hint: suiteConfig.key === "cod-country-landing-30"
@@ -5961,14 +6235,14 @@ function renderAiImageDirectorMonitor(conversation = {}) {
       {
         tone: planReady ? "ready" : "waiting",
         label: "人物页硬约束",
-        value: planReady ? `${humanPages}/25 页已声明 has_human` : "等待识别人物页",
+        value: planReady ? `${humanPages}/${suiteConfig.count} 页已声明 has_human` : "等待识别人物页",
         hint: "人物出镜页由摄影方案决定；保持指定身份、真实肤质、简单手势与自然解剖",
       },
       {
         tone: planReady ? "ready" : "waiting",
         label: "完整Prompt送达",
-        value: planReady ? "逐页七层Prompt＋完整来源内容" : "等待逐页Prompt编译",
-        hint: "清理重复系统指令，保留来源卖点、产品、人物和语言约束",
+        value: planReady ? continuousAuthor ? "完整创意＋原始日文＋人物与语言约束" : "逐页七层Prompt＋完整来源内容" : "等待逐页Prompt编译",
+        hint: continuousAuthor ? "作者原文直接编译提交，逐字文案检查不等于成图质量保证" : "清理重复系统指令，保留来源卖点、产品、人物和语言约束",
       },
     ] : []),
     {
@@ -6065,7 +6339,7 @@ function renderAiImageDirectorMonitor(conversation = {}) {
         }).join("")}
       </div>
       <div class="ai-image-director-checks">
-        ${checks.map((check) => `
+        ${checks.filter(check => !continuousAuthor || !["公司式模块施工图", "先成像后落字", "摄影与空间规划", "分析→Prompt映射"].includes(check.label)).map((check) => `
           <div class="ai-image-director-check ${esc(check.tone)}">
             <i></i>
             <div>
@@ -6084,6 +6358,15 @@ function renderAiImageRecoveryBlock(conversation = {}) {
   const summary = conversation.remoteSummary || {};
   if (["generating", "sampled"].includes(conversation.status)) return "";
   if (!aiImageSuiteActive(conversation) || (!summary.succeeded && !summary.running && !summary.failed)) return "";
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) {
+    const count=AplusWorkbench.enabled(conversation).length;
+    const done=count-AplusWorkbench.remaining(conversation).length;
+    const errors=Array.isArray(summary.errors)?summary.errors:[];
+    return `<div class="ai-image-alert partial"><div><strong>A+ 试样执行结果</strong>
+      <p>当前方案已完成 ${done}/${count} 张；等待 ${Number(summary.running||0)} 张。成功图片已保留。</p>
+      ${errors.length?`<details><summary>查看未出图原因</summary>${errors.map(e=>`<p>模块 ${Number(e.index)+1} · ${esc(e.nodeName||e.node||'生图服务')}：${esc(e.message||'未返回图片')}</p>`).join('')}</details>`:''}
+      <small>可在上方选择「先试 3 张」或「继续剩余」，只提交当前方案尚未完成的模块。</small></div></div>`;
+  }
   const suiteConfig = aiImageSuiteConfig(conversation);
   const suiteCount = suiteConfig.count;
   const suiteUnit = suiteConfig.unit;
@@ -6332,11 +6615,12 @@ function renderAiImageResults() {
   const modeLabel = suiteConfig ? `${suiteConfig.label}${suiteCountryLabel ? ` · ${suiteCountryLabel}` : ""}` : aiImageModeLabel(conversation.mode || "text");
   const providerLabel = aiImageRendererLabel(conversation);
   const unit = suiteConfig?.unit || "张";
+  const aplusActive = typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation);
   const promptBlock = prompt
     ? `
       <article class="ai-image-prompt-card">
         <span>${esc(modeLabel)} · ${esc(aiImageLockDisplay(conversation.lockLevel || "strict"))} · Skill v${esc(conversation.skillVersion || aiImageSkillConfig().version || "内置")}${conversation.referenceImages?.length ? ` · 参考图 ${conversation.referenceImages.length} 张` : ""}${conversation.maskImage ? " · 蒙版" : ""} · ${esc(conversation.count || 1)} ${unit} · ${esc(aiImageSizeLabel(conversation.size || "1024x1024"))}</span>
-        <p>${esc(intent || "已使用专业提示词生成")}</p>
+        ${aplusActive?`<details><summary>本任务商品需求原文</summary><p>${esc(intent)}</p></details>`:`<p>${esc(intent || "已使用专业提示词生成")}</p>`}
         <details>
           <summary>查看专业提示词</summary>
           <pre>${esc(prompt)}</pre>
@@ -6348,11 +6632,13 @@ function renderAiImageResults() {
     ? `AI 策划尚未完成：${conversation.director.warning || conversation.director.message || "请继续策划"}` : "请稍后重试");
   const errorBlock = conversation.status === "error" ? renderAiImageErrorBlock(errorMessage, conversation) : "";
   const recoveryBlock = renderAiImageRecoveryBlock(conversation);
-  const directorMonitorBlock = renderVisualAgentDesignUpgrade(conversation)+renderAiImageDirectorMonitor(conversation);
+  const robotBound = typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.bound(conversation);
+  const directorMonitorBlock = aplusActive || robotBound ? "" : renderVisualAgentDesignUpgrade(conversation)+renderAiImageDirectorMonitor(conversation);
   const hookProductAnalysisBlock = renderAiImageCodHookProductAnalysis(conversation);
-  const factAuditBlock = renderAiImageFactAudit(conversation);
-  const jp25Block = JP25Workbench.render(conversation);
-  const suitePlanBlock = renderAiImageSuitePlan(conversation);
+  const factAuditBlock = aplusActive || robotBound ? "" : renderAiImageFactAudit(conversation);
+  const jp25Block = (typeof RobotSuiteBridge !== "undefined" ? RobotSuiteBridge.renderPanel(conversation) : "")
+    + (robotBound ? "" : JP25Workbench.render(conversation)+(aplusActive ? AplusWorkbench.render(conversation) : ""));
+  const suitePlanBlock = aplusActive || robotBound ? "" : renderAiImageSuitePlan(conversation);
   const restoreNoticeBlock = conversation.restoreNotice ? `<div class="ai-image-alert"><div><strong>任务进度已恢复</strong><p>${esc(conversation.restoreNotice)}</p></div></div>` : "";
   if (!materials.length && conversation.status !== "generating") {
     container.innerHTML = `
@@ -6429,12 +6715,16 @@ function renderAiImageResultCard(material, index, conversation) {
     : conversation.userIntent || "";
   const visualEnhancement = pagePlan?.visualEnhancement || material.singlePromptBlueprint?.visualEnhancement || {};
   const finalPrompt = material.prompt || "";
+  const continuousPrompt = material.promptSource === "remote-continuous-director";
+  const remotePrompt = continuousPrompt || material.promptSource === "remote-seven-layer"
+    || finalPrompt.includes("[AUTHORED PHOTOGRAPH AND LAYOUT]");
   const meta = [
     material.model || conversation.model || aiImageDefaultModel(),
     material.sizePreset || conversation.size || "auto",
     material.storage === "remote" ? `远端存储${material.remoteNodeName ? ` · ${material.remoteNodeName}` : ""}` : material.storage === "local-temporary" ? "服务器临时文件 · 24小时清理" : "",
     material.skillVersion ? `Skill v${material.skillVersion}` : "",
-    material.promptSource === "remote-seven-layer" ? "线上AI七层Prompt" : material.promptSource === "local-previsualization" ? "本地摄影预演Prompt" : "",
+    continuousPrompt ? "连续导演完整提示词" : remotePrompt ? "线上AI七层Prompt" : material.promptSource === "local-previsualization" ? "本地摄影预演Prompt" : "",
+    material.promptSource === "remote-aplus-director" ? "A+完整摄影稿 · 真实字体排版" : "",
     material.lockLevel ? aiImageLockDisplay(material.lockLevel) : "",
     material.stripFitMode === "contain-no-crop-v1" ? "价格条完整适配 · 不裁切" : "",
     material.stripFitMode === "trim-fill-v2" ? "价格条去白边 · 横条满幅" : "",
@@ -6753,6 +7043,9 @@ function createAiImageSuiteRunId() {
 function aiImageSuiteTransientError(message = "") {
   const source = String(message || "").toLowerCase();
   const permanentMarkers = [
+    'image_model_unavailable',
+    'image_model_unconfirmed',
+    '未能确认支持模型',
     "no available image quota",
     "insufficient_quota",
     "quota exceeded",
@@ -6886,6 +7179,10 @@ function mergeAiImageSuitePayload(conversation, payload = {}) {
   if (materials.some((material) => Number(material.suitePage) === 1)) conversation.suiteStyleAnchorFile = null;
   conversation.materials = Array.from(materialByPage.values()).sort((a, b) => Number(a.suitePage) - Number(b.suitePage));
   conversation.previewDataUrls = conversation.materials.map((material) => material.previewDataUrl || material.previewUrl || "");
+  // Robot renders are SINGLE-image envelopes. Their default suitePages:[],
+  // suiteCountry:'KR', lockLevel:'strict', etc. are not a new suite plan.
+  // Only suite-state / planning may replace the signed robot page collection.
+  if (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.bound(conversation)) return materials;
   conversation.skillId = payload.skillId || conversation.skillId;
   conversation.skillVersion = payload.skillVersion || conversation.skillVersion;
   conversation.lockLevel = payload.lockLevel || conversation.lockLevel;
@@ -6969,22 +7266,61 @@ function enforceAiImageCodSourceCoverage(conversation, payload = {}, suiteConfig
   throw new Error(message);
 }
 
-async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent) {
+async function recoverRobotSuiteResults(conversation) {
+  const context=robotSuiteContext(conversation,conversation.prompt,conversation.userIntent||conversation.compiledIntent||"");
+  context.merge=payload=>mergeAiImageSuitePayload(conversation,payload);
+  context.markMaterial=m=>{
+    if(m.model===conversation.model && m.quality===conversation.quality && m.sizePreset===conversation.size)
+      m.jp25Revision=JP25Workbench.revision(conversation,Number(m.suitePage));
+  };
+  context.currentCount=()=>JP25Workbench.active(conversation)
+    ? (conversation.materials||[]).filter(m=>JP25Workbench.current(conversation,m)).length : (conversation.materials||[]).length;
+  context.onRecovered=()=>{syncAiImageStateFromConversation(conversation);renderAiImageSidebar();renderAiImageForm();renderAiImageResults();};
+  return RobotSuiteBridge.recover(conversation,context);
+}
+
+function robotSuiteContext(conversation, prompt, effectiveIntent) {
+  return {api,config:aiImageSuiteConfig(conversation),effectiveIntent,allowStoredReferences:true,
+    planning:aiImageSuitePlanningInputs(conversation,prompt,effectiveIntent),roleFor:aiImageReferenceRoleKey,
+    signal:aiImageGenerationAbortController?.signal,persist:persistAiImageState,
+    onState:()=>{syncAiImageStateFromConversation(conversation);renderAiImageSidebar();renderAiImageResults();
+      if(aiImageActiveConversation()?.id===conversation.id)$('#ai-image-status').textContent=conversation.director.message;}};
+}
+
+async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent, request = {}) {
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation) && conversation.materials?.length && conversation.director?.aplusPlanKey) {
+    conversation.aplusHistory ||= [];
+    if (!conversation.aplusHistory.some(h=>h.key===conversation.director.aplusPlanKey)) conversation.aplusHistory.push({key:conversation.director.aplusPlanKey,materials:[...conversation.materials],pages:conversation.suitePages,savedAt:new Date().toISOString()});
+  }
   // Always pull the administrator-owned shared runtime immediately before a
   // real director run. Long-lived browser sessions must not keep an older
   // model/enable state after another administrator changes the configuration.
   await loadAiImageConfig(true);
   const suiteConfig = aiImageSuiteConfig(conversation);
   if (!suiteConfig) throw new Error("不支持的套图类型");
+  const planning = typeof aiImageSuitePlanningInputs === "function"
+    ? aiImageSuitePlanningInputs(conversation, prompt, effectiveIntent) : { prompt, references: conversation.referenceImages || [] };
+  if (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.shouldUse(conversation)) {
+    conversation.status="planning";conversation.error="";
+    const context=robotSuiteContext(conversation,prompt,effectiveIntent);
+    context.allowStoredReferences=RobotSuiteBridge.bound(conversation)||request.jp25Action==="plan";
+    const pages=await RobotSuiteBridge.plan(conversation,context);
+    conversation.suitePlanVersion=suiteConfig.planVersion;
+    conversation.suitePlanSignature=aiImageSuitePlanSignature(conversation,prompt,effectiveIntent);
+    syncAiImageStateFromConversation(conversation);persistAiImageState();renderAiImageResults();
+    return pages;
+  }
   const formData = new FormData();
-  formData.append("prompt", prompt);
+  formData.append("prompt", planning.prompt);
   formData.append("suiteBrief", effectiveIntent);
   formData.append("size", conversation.size);
   formData.append("suiteKey", conversation.suiteKey);
   if (JP25Workbench.active(conversation)) formData.append("jp25Workbench", JSON.stringify(conversation.jp25Workbench || {}));
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) formData.append("aplusWorkbench", JSON.stringify(AplusWorkbench.normalize(conversation.aplusWorkbench)));
   formData.append("suiteCount", String(suiteConfig.count));
   formData.append("suiteCountry", conversation.suiteCountry || "KR");
   formData.append("useDirector", "true");
+  if (JP25Workbench.active(conversation) && request.knowledgeRefreshId) formData.append("knowledgeRefreshId", request.knowledgeRefreshId);
   const companyEffectMode = ["jp-landing-page-25", "cod-country-landing-30", "cod-country-detail-12"].includes(conversation.suiteKey)
     || (AI_IMAGE_COMPANY_EFFECT_SUITE_KEYS.has(conversation.suiteKey)
       && aiImageDirectorMode(conversation) === "company");
@@ -6996,7 +7332,8 @@ async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent) {
     "jp-landing-page-25", "cod-country-landing-30", "cod-country-detail-12",
   ].includes(conversation.suiteKey);
   formData.append("forceReanalyze", forceReanalyze ? "true" : "false");
-  const directorReferences = (conversation.referenceImages || []).filter((reference) => reference.file).slice(0, 16);
+  const directorReferences = planning.references.filter((reference) => reference.file).slice(0,
+    typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation) ? 32 : 16);
   directorReferences.forEach((reference, index) => {
     formData.append(`reference${index}`, reference.file, reference.name || `reference-${index + 1}.jpg`);
   });
@@ -7017,6 +7354,9 @@ async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent) {
   const directorStartedAt = Date.now();
   const codOnlinePlanning = ["cod-country-landing-30", "cod-country-detail-12"].includes(conversation.suiteKey);
   const stageTimer = window.setInterval(() => {
+    if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) {
+      setAiImageDirectorStage(conversation,1,`A+导演正在分析图源并连续编写启用模块 · 已等待 ${Math.round((Date.now()-directorStartedAt)/1000)} 秒 · 可取消`);return;
+    }
     if (codOnlinePlanning) {
       const elapsedSeconds = Math.max(1, Math.round((Date.now() - directorStartedAt) / 1000));
       const ready = aiImageCompanyPromptStatus(conversation.suitePages || [], suiteConfig.count, conversation.suiteKey).readyCount;
@@ -7134,7 +7474,8 @@ async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent) {
       renderAiImageResults();
       throw error;
     }
-    const canUseRules = error?.name !== "AbortError" && (!status || status >= 500);
+    const canUseRules = error?.name !== "AbortError" && (!status || status >= 500)
+      && !(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation));
     if (!canUseRules) {
       conversation.status = "error";
       conversation.director = {
@@ -7183,7 +7524,20 @@ async function prepareAiImageSuitePlan(conversation, prompt, effectiveIntent) {
       message: "导演脚本校验未通过",
     };
     renderAiImageResults();
-    throw new Error(`${suiteConfig.planTitle}生成不完整，请重试`);
+    // Name the actual cause instead of a generic "incomplete". A backend that
+    // still reports the old fixed count has not been restarted after an update,
+    // which looks identical to a truncated plan but needs a different fix.
+    const returnedCount = Number(payload.suiteCount || 0);
+    const actualPages = Array.isArray(payload.suitePages) ? payload.suitePages.length : 0;
+    if (returnedCount && returnedCount !== suiteConfig.count) {
+      throw new Error(
+        `服务端按 ${returnedCount} 页返回，与所选的 ${suiteConfig.count} 页不一致。` +
+        `请重启面板服务后再试（当前进程可能仍在运行旧版本）。`,
+      );
+    }
+    throw new Error(
+      `${suiteConfig.planTitle}生成不完整，请重试（应为 ${suiteConfig.count} 页，实际返回 ${actualPages} 页）`,
+    );
   }
   if (companyEffectMode && ["jp-landing-page-25", "cod-country-landing-30", "cod-country-detail-12"].includes(conversation.suiteKey)) {
     const companyPromptStatus = aiImageCompanyPromptStatus(
@@ -7321,6 +7675,7 @@ function summarizeAiImageSuiteReview(conversation, overrides = {}) {
 }
 
 function aiImageSuiteUsesGeneratedStyleAnchor(conversation = {}) {
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) return false;
   // JP25 and both COD suites already carry page-specific online photography
   // briefs. A page-1 bitmap would overpower later camera/action/evidence routes
   // and clone the hero. Keep only their textual suite DNA and original sources.
@@ -7444,6 +7799,11 @@ function aiImageSuiteGenerationReferences(conversation = {}) {
   const references = normalizeAiImageReferenceRoles(
     (conversation.referenceImages || []).filter((reference) => reference.file),
   );
+  if (conversation.suiteKey === "jp-landing-page-25" && conversation.jp25Workbench?.referenceMode === "textDesign") {
+    return references.map((reference,index) => ({...reference,
+      role: ["person", "scene", "layout", "styleSet"].includes(aiImageReferenceRoleKey(reference,index))
+        ? aiImageReferenceRoleKey(reference,index) : "layout"}));
+  }
   if (!["jp-landing-page-25", "rakuten-jp-product-9"].includes(conversation.suiteKey)) return references;
   return references.filter((reference, index) => AI_IMAGE_JP_GENERATION_REFERENCE_ROLES.has(aiImageReferenceRoleKey(reference, index)));
 }
@@ -7469,6 +7829,29 @@ function aiImageCodPageIsMain(conversation = {}, page = 1, pagePlan = {}) {
 
 function aiImageSuiteReferencesForPage(conversation = {}, page = 1) {
   const references = aiImageSuiteGenerationReferences(conversation);
+  if (conversation.suiteKey === "jp-landing-page-25" && conversation.jp25Workbench?.referenceMode === "textDesign") {
+    const plan = conversation.suitePages?.find((item, index) => item && Number(item.page || index + 1) === Number(page)) || {};
+    const human = plan.hasHuman !== false;
+    if (plan.jp25AuthoringVersion === "jp25-continuous-v1") {
+      const person = human ? references.find(reference => reference.role === "person") : null;
+      return person ? [person] : [];
+    }
+    const pageText = ["pageArchetype", "focusSlot", "role", "focus", "scene", "evidence"]
+      .map(key => String(plan[key] || "")).join(" ").toLowerCase();
+    const scenePage = /lifestyle|scene|场景|生活|通勤/.test(pageText);
+    // Keywords are explicit user hints. Without them, prefer a series reference
+    // for people and a layout reference for product plates; never add all uploads.
+    const ranked = references.map((reference, index) => {
+      const role = String(reference.role).toLowerCase();
+      const matches = [...new Set(String(reference.keywords || "").toLowerCase().split(/[\s,，;；、|]+/))]
+        .filter(word => word.length > 1 && pageText.includes(word)).length;
+      const priority = role === "scene" ? (scenePage ? 4 : 1)
+        : role === "styleset" ? (human ? 3 : 2) : (human ? 2 : 3);
+      return {reference, role, index, score: matches * 20 + priority};
+    }).filter(item => item.role !== "person").sort((a,b) => b.score - a.score || a.index - b.index);
+    const person = human ? references.find(reference => reference.role === "person") : null;
+    return [person, ranked[0]?.reference].filter(Boolean);
+  }
   const japaneseLanding = conversation.suiteKey === "jp-landing-page-25";
   const rakutenCatalog = conversation.suiteKey === "rakuten-jp-product-9";
   // Legacy compatibility marker: const countryCod = conversation.suiteKey === "cod-country-landing-30";
@@ -7476,7 +7859,7 @@ function aiImageSuiteReferencesForPage(conversation = {}, page = 1) {
   const products = references.filter((reference, index) => aiImageReferenceRoleKey(reference, index) === "product");
   const productSources = products.length ? products : references.slice(0, 1);
   const personSources = references.filter((reference, index) => aiImageReferenceRoleKey(reference, index) === "person");
-  const pagePlan = conversation.suitePages?.[page - 1] || {};
+  const pagePlan = conversation.suitePages?.find((item, index) => item && Number(item.page || index + 1) === Number(page)) || {};
   const pagePlanText = JSON.stringify(pagePlan).toLowerCase();
   const hasHuman = pagePlan.hasHuman !== false;
   const primaryReferenceIndex = Number(pagePlan.primaryVariantReferenceIndex || 0);
@@ -7647,11 +8030,13 @@ function buildAiImageSuiteFormData(conversation, prompt, effectiveIntent, page, 
   formData.append("suiteBrief", effectiveIntent);
   formData.append("suitePlan", JSON.stringify(conversation.suitePages || []));
   formData.append("suitePageIndexes", JSON.stringify([page]));
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) formData.append("aplusWorkbench", JSON.stringify(AplusWorkbench.normalize(conversation.aplusWorkbench)));
   if (JP25Workbench.active(conversation)) {
     formData.append("jp25Workbench", JSON.stringify(conversation.jp25Workbench || {}));
     formData.append("jp25Revision", JP25Workbench.revision(conversation, page));
   }
   if (!agentPipeline && !["cod-country-landing-30", "cod-country-detail-12"].includes(conversation.suiteKey)
+      && !(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation))
       && page === 1 && !sampleOnly && aiImageGenerationProfile(conversation).key !== "fast" && !reviewInstruction && !editSource?.file) {
     formData.append("heroAB", "true");
   }
@@ -7685,16 +8070,18 @@ function buildAiImageSuiteFormData(conversation, prompt, effectiveIntent, page, 
 
 function updateAiImageSuiteProgress(conversation, progress, button) {
   const suiteConfig = aiImageSuiteConfig(conversation);
-  const suiteCount = suiteConfig.count;
+  const aplusActive=typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation);
+  const enabledAplus=aplusActive?AplusWorkbench.enabled(conversation):[];
+  const suiteCount = aplusActive?enabledAplus.length:suiteConfig.count;
   const suiteUnit = suiteConfig.unit;
   const generationProfile = aiImageGenerationProfile(conversation);
-  const pageEntries = Object.entries(progress.pageStates || {});
+  const pageEntries = Object.entries(progress.pageStates || {}).filter(([page])=>!aplusActive||enabledAplus.includes(Number(page)));
   const activePages = pageEntries.filter(([, status]) => ["running", "retrying", "reviewing", "quality-retry"].includes(status)).map(([page]) => Number(page));
   const retryingPages = pageEntries.filter(([, status]) => status === "retrying").map(([page]) => Number(page));
   const pendingPages = pageEntries.filter(([, status]) => status === "pending").map(([page]) => Number(page));
   const failedPages = pageEntries.filter(([, status]) => status === "failed").map(([page]) => Number(page));
   const attempted = pageEntries.filter(([, status]) => !["queued", "missing"].includes(status)).length;
-  const succeeded = conversation.materials?.length || 0;
+  const succeeded = aplusActive ? enabledAplus.length-AplusWorkbench.remaining(conversation).length : conversation.materials?.length || 0;
   const completedDurations = Object.entries(progress.pageMeta || {})
     .filter(([page, meta]) => progress.pageStates?.[page] === "success" && Number(meta?.elapsedMs || 0) > 0)
     .map(([, meta]) => Number(meta.elapsedMs));
@@ -7816,10 +8203,14 @@ async function cancelAiImageGeneration() {
 }
 
 function aiImageSavedPlanError(message = '') {
-  return /动态页面|动态方案|原始需求、国家或尺寸已变化|产品参考图已变化/.test(String(message));
+  return /机器人方案|本页版本已变化|整套方向已更新|动态页面|动态方案|原始需求、国家或尺寸已变化|产品参考图已变化/.test(String(message));
 }
 
 async function syncAiImageSavedPlan(conversation, effectiveIntent) {
+  if (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.shouldUse(conversation)) {
+    await RobotSuiteBridge.sync(conversation,robotSuiteContext(conversation,conversation.prompt,effectiveIntent));
+    return;
+  }
   if (!aiImageUsesVisualAgents(conversation)) return;
   const payload = await api('/api/sku-board/visual-agent-plan-sync', {
     method: 'POST',
@@ -7844,13 +8235,24 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
   // One local preflight for the whole suite, including retry/single-page edit paths.
   // Never re-run product analysis and never relax the provider submission checks.
   await syncAiImageSavedPlan(conversation, effectiveIntent);
+  // A confirmed shared pool outage is one preflight failure, not 15/34
+  // separately failing jobs. Unknown/startup nodes remain probeable; only
+  // known failed/auth/empty-quota results stop the suite here.
+  const checkedNodes = typeof state !== "undefined" ? state.aiImages?.health?.nodes : null;
+  if (checkedNodes?.length && checkedNodes.every(node => node.status && node.status !== "unknown"
+    && (!["ok", "warning"].includes(node.status)
+      || (Number(node.accountPoolTotal || 0) > 0 && Number(node.accountPoolReady || 0) <= 0)))) {
+    throw new Error("[IMAGE_NODES_UNAVAILABLE] 当前没有可调度的生图节点，请先恢复连接、鉴权或账号额度后重新检测；本次未创建逐页生图任务。");
+  }
   const suiteConfig = aiImageSuiteConfig(conversation);
   const suiteCount = suiteConfig.count;
   const suiteUnit = suiteConfig.unit;
   const generationProfile = aiImageGenerationProfile(conversation);
+  const robotBound = typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.bound(conversation);
+  const robotRunToken = robotBound ? crypto.randomUUID() : "";
   const runId = conversation.suiteRunId || createAiImageSuiteRunId();
   conversation.suiteRunId = runId;
-  const existingPages = new Set((conversation.materials || []).map((material) => Number(material.suitePage || 0)).filter(Boolean));
+  const existingPages = new Set((conversation.materials || []).filter(material=>!(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) || AplusWorkbench.current(conversation,material)).map((material) => Number(material.suitePage || 0)).filter(Boolean));
   const safeTargetPages = Array.from(new Set(targetPages.map(Number)))
     .filter((page) => page >= 1 && page <= suiteCount)
     .sort((a, b) => a - b);
@@ -7911,21 +8313,28 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
       progress.pageStates[page] = attempt ? "retrying" : reviewInstruction ? "quality-retry" : "running";
       updateAiImageSuiteProgress(conversation, progress, button);
       try {
-        const submittedPayload = await api("/api/sku-board/ad-launch-ai-image-edit", {
-          method: "POST",
-          body: buildAiImageSuiteFormData(conversation, prompt, effectiveIntent, page, runId, page === 1 ? null : styleAnchor, reviewInstruction, editSource, sampleOnly),
-          signal: aiImageGenerationAbortController?.signal,
-        });
-        const payload = await waitForAiImageJob(submittedPayload, {
+        const submittedPayload = robotBound
+          ? await RobotSuiteBridge.submit(conversation,page,{api,signal:aiImageGenerationAbortController?.signal,
+              model:conversation.model,quality:conversation.quality,nodeId:pageMeta.nodeId,
+              operationId:aiImageGenerationAbortController?.operationId,runToken:robotRunToken,
+              instruction:reviewInstruction,editSource,persist:persistAiImageState})
+          : await api("/api/sku-board/ad-launch-ai-image-edit", {
+              method: "POST",
+              body: buildAiImageSuiteFormData(conversation, prompt, effectiveIntent, page, runId, page === 1 ? null : styleAnchor, reviewInstruction, editSource, sampleOnly),
+              signal: aiImageGenerationAbortController?.signal,
+            });
+        let payload = await waitForAiImageJob(submittedPayload, {
           signal: aiImageGenerationAbortController?.signal,
           onPending: (message) => {
             pageMeta.message = message;
             updateAiImageSuiteProgress(conversation, progress, button);
           },
         });
+        if(robotBound) payload=RobotSuiteBridge.decorateResult(conversation,page,payload);
         const returnedMaterials = mergeAiImageSuitePayload(conversation, payload);
         const returnedMaterial = returnedMaterials.find((material) => Number(material.suitePage) === page);
         if (returnedMaterial) {
+          if (robotBound && jp25Revisions.has(page)) jp25Revisions.set(page,JP25Workbench.revision(conversation,page));
           if (jp25Revisions.has(page)) returnedMaterial.jp25Revision = jp25Revisions.get(page);
           pageMeta.nodeId = returnedMaterial.nodeId || pageMeta.nodeId;
           pageMeta.nodeName = returnedMaterial.nodeName || pageMeta.nodeName;
@@ -7969,6 +8378,7 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
         completed = true;
         break;
       } catch (error) {
+        if(robotBound) {RobotSuiteBridge.noteError(conversation,page,error);persistAiImageState();}
         if (isAiImageGenerationAborted(error)) throw error;
         const message = error.message || "生成失败";
         if (aiImageSavedPlanError(message)) planFailure = error;
@@ -8025,7 +8435,8 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
   const runDirectedPageBatch = async (pages) => {
     throwIfAiImageGenerationAborted();
     const orderedPages = Array.from(new Set(pages)).sort((a, b) => a - b);
-    const hasHero = () => (conversation.materials || []).some((material) => Number(material.suitePage) === 1);
+    const hasHero = () => (conversation.materials || []).some((material) => Number(material.suitePage) === 1
+      && (!(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) || AplusWorkbench.current(conversation,material)));
     if (orderedPages.includes(1) && (!hasHero() || forcedPageSet.has(1) || jp25Revisions.has(1))) {
       await runPage(1, { editSource: pageEditSources.get(1) || null });
     }
@@ -8041,6 +8452,7 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
     throwIfAiImageGenerationAborted();
     const retryPages = Array.from(progress.retryablePages)
       .filter((page) => !(conversation.materials || []).some((material) => Number(material.suitePage) === page
+        && (!(typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) || AplusWorkbench.current(conversation,material))
         && (!jp25Revisions.has(page) || JP25Workbench.current(conversation, material))))
       .sort((a, b) => a - b);
     if (!retryPages.length) break;
@@ -8055,7 +8467,8 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
   progress.autoRetryCycle = 0;
   let qualityFailedPages = [];
   conversation.review = { status: "disabled", reviewed: 0, passed: 0, failed: 0, retried: 0 };
-  const missingPages = JP25Workbench.active(conversation) ? JP25Workbench.remaining(conversation) : aiImageMissingSuitePages(conversation);
+  const missingPages = typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)
+    ? AplusWorkbench.remaining(conversation) : JP25Workbench.active(conversation) ? JP25Workbench.remaining(conversation) : aiImageMissingSuitePages(conversation);
   const pendingPages = Object.entries(progress.pageStates).filter(([, status]) => status === "pending").map(([page]) => Number(page));
   const failedPages = Object.entries(progress.pageStates).filter(([, status]) => status === "failed").map(([page]) => Number(page));
   conversation.remoteSummary = {
@@ -8085,7 +8498,8 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
   if (sampleOnly && !safeTargetPages.some(page => progress.pageStates[page] !== "success")) {
     conversation.status = "sampled";
     conversation.remoteSummary.partial = false;
-    conversation.remoteSummary.message = `3 张试样已就绪（第 ${JP25Workbench.samples(conversation).join("、")} 页）；可调整方案或继续剩余 ${missingPages.length} 张`;
+    const samplePages=typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)?AplusWorkbench.samples(conversation):JP25Workbench.samples(conversation);
+    conversation.remoteSummary.message = `${samplePages.length} 张试样已就绪（第 ${samplePages.join("、")} 页）；可调整方案或继续剩余 ${missingPages.length} 张`;
   }
   conversation.error = conversation.status === "error" ? (progress.errors[0]?.message || `${suiteConfig.label}生成失败`) : "";
   conversation.seconds = Math.max(0.1, (performance.now() - startedAt) / 1000);
@@ -8100,7 +8514,7 @@ async function generateAiImageSuitePages({ conversation, prompt, effectiveIntent
   showToast(conversation.remoteSummary.message);
 }
 
-function validateAiImageModeInputs(conversation) {
+function validateAiImageModeInputs(conversation, options = {}) {
   const mode = conversation.mode || "text";
   const references = conversation.referenceImages || [];
   const suiteConfig = aiImageSuiteConfig(conversation);
@@ -8111,6 +8525,13 @@ function validateAiImageModeInputs(conversation) {
     if (!hasProduct) throw new Error("模特换装/搭配需要先上传服装或商品图");
     if (!hasPerson) throw new Error("模特换装/搭配需要上传一张人物参考图");
   }
+  if (typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation)) {
+    const check=AplusWorkbench.preflight(conversation);if(check.problem)throw new Error(check.problem);
+    if(check.textDesign)return;
+  }
+  if(options.allowStoredRobotRefs && !references.length && typeof RobotSuiteBridge!=="undefined"
+    && RobotSuiteBridge.bound(conversation) && !conversation.robotBridge.referencesCleared
+    && conversation.robotProject?.references?.length) return;
   if (suiteConfig && !references.length) throw new Error(`${suiteConfig.label}需要先上传 1 张清晰的产品主图`);
   if (mode === "edit" && !references.length) throw new Error("参考图翻新需要先上传至少 1 张商品图");
   if (mode === "compose" && references.length < 2) throw new Error("多图合成需要上传至少 2 张参考图");
@@ -8120,20 +8541,84 @@ function validateAiImageModeInputs(conversation) {
   }
 }
 
-async function handleJp25Action(action) {
+function promptAgentContext(conversation) {
+  return {api,waitJob:waitForAiImageJob,copy:value=>navigator.clipboard.writeText(value),
+    references:c=>(c.referenceImages||[]).filter(r=>r.file),bindings:aiImageReferenceBindings,
+    requirements:c=>[$('#ai-image-intent')?.value.trim()||c.userIntent||c.intent||'',
+      c.promptManuallyEdited||c.verbatimPrompt?($('#ai-image-prompt')?.value.trim()||c.prompt||''):'',
+      c.jp25Workbench?.productNotes||'',c.jp25Workbench?.identityNotes||'',c.jp25Workbench?.styleNotes||''].filter(Boolean).join('\n'),
+    canStart:c=>!aiImageGenerationAbortController&&!JP25Workbench.reports.has(c.id)&&!['planning','generating'].includes(c.status),
+    refresh:()=>{persistAiImageState();if(aiImageActiveConversation()?.id===conversation.id)renderAiImageResults();}};
+}
+
+async function handleJp25Action(action, pageNumber = 0) {
   const conversation = ensureAiImageConversation();
   if (!JP25Workbench.active(conversation)) return;
+  if (action === "knowledge-archive") {
+    if (conversation.knowledgeArchiving || ["planning","generating"].includes(conversation.status)) return;
+    conversation.knowledgeEvaluation=$("[data-jp25-knowledge-evaluation]")?.value || "";
+    conversation.knowledgeArchiving=true;
+    renderAiImageResults();
+    try {
+      const result=await api("/api/sku-board/obsidian-knowledge-archive",{method:"POST",
+        body:JSON.stringify(JP25Workbench.knowledgeArchivePayload(conversation,conversation.knowledgeEvaluation))});
+      conversation.knowledgeArchive=result.archive;
+      showToast("已归档到 Obsidian 待评审目录；尚未加入优秀案例");
+    } finally {conversation.knowledgeArchiving=false;persistAiImageState();renderAiImageResults();}
+    return;
+  }
+  if (action === "knowledge-plan") {
+    if (conversation.knowledgeArchiving || aiImageGenerationAbortController || ["planning","generating"].includes(conversation.status)) return;
+    // Keep a small local recovery copy; existing images are not relabeled/deleted.
+    conversation.knowledgePlanHistory=[JSON.parse(JSON.stringify({
+      pages:conversation.suitePages||[],director:conversation.director||{},savedAt:new Date().toISOString()}))];
+    await generateAiImage(null,{jp25Action:"plan",knowledgeRefreshId:crypto.randomUUID()});
+    return;
+  }
+  if (action === "test-prompt") {
+    if (aiImageGenerationAbortController || ["planning", "generating"].includes(conversation.status)) {
+      showToast("请先等待当前生成结束或取消完成");
+      return;
+    }
+    JP25Workbench.readDraft(conversation, $("[data-jp25-workbench]"));
+    const page = (conversation.suitePages || []).find(p => Number(p.page) === Number(pageNumber));
+    const references = aiImageSuiteReferencesForPage(conversation, pageNumber);
+    createAiImageConversation(JP25Workbench.trialSeed(conversation, page, references));
+    persistAiImageState();
+    renderAiImageForm(); renderAiImageSidebar(); renderAiImageResults();
+    await generateAiImage(null);
+    return;
+  }
+  if (action === "copy-prompt") {
+    const page = (conversation.suitePages || []).find(p => Number(p.page) === Number(pageNumber));
+    const prompt = page && JP25Workbench.promptText(conversation, page);
+    if (!prompt) throw new Error("本页提示词待审核或有未应用修改，请先继续策划");
+    await navigator.clipboard.writeText(prompt);
+    showToast(`已复制第 ${pageNumber} 页完整提示词`);
+    return;
+  }
+  if (action === "export-prompts") {
+    const prompts = JP25Workbench.exportPrompts(conversation);
+    if (!prompts) throw new Error("当前没有可导出的已审核完整提示词");
+    const url = URL.createObjectURL(new Blob([prompts], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "日本套图-已审核生图提示词.txt"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("已导出当前已审核的完整提示词");
+    return;
+  }
   if (action === "cancel-report") { JP25Workbench.reports.get(conversation.id)?.abort(); return; }
   if (action === "export-report") {
     if (!conversation.jp25Report) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(conversation.jp25Report, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
-    link.href = url; link.download = "日本25图-成图检查报告.json"; link.click();
+    link.href = url; link.download = `日本${Number(aiImageSuiteConfig(conversation)?.count || 25)}图-成图检查报告.json`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return;
   }
   if (["planning", "generating"].includes(conversation.status) || JP25Workbench.reports.has(conversation.id)) return;
   JP25Workbench.save(conversation, $("[data-jp25-workbench]"));
+  state.aiImages.jp25ReferenceMode = conversation.jp25Workbench?.referenceMode || "productCopy";
   syncAiImageStateFromConversation(conversation);
   if (action === "save") { renderAiImageForm(); renderAiImageResults(); showToast("调整已保存，生成时生效"); return; }
   if (["plan", "sample", "remaining", "all"].includes(action)) {
@@ -8187,6 +8672,17 @@ async function handleJp25Action(action) {
   }
 }
 
+async function handleAplusAction(action) {
+  const c=ensureAiImageConversation();if(!AplusWorkbench.active(c)||["planning","generating"].includes(c.status))return;
+  AplusWorkbench.save(c,$("[data-aplus-workbench]"));persistAiImageState();
+  if(action==='save'){renderAiImageForm();renderAiImageResults();showToast('A+调整已保存，修改后请重新策划');return;}
+  if(action==='export'){
+    const value=AplusWorkbench.exportPrompts(c);if(!value)throw new Error('请先生成当前设置的完整A+方案');
+    const url=URL.createObjectURL(new Blob([value],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='Amazon-Aplus-完整提示词与文案.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
+  }
+  await generateAiImage(null,{aplusAction:action});
+}
+
 async function generateAiImage(event, request = {}) {
   event?.preventDefault();
   if (!state.auth.user) {
@@ -8202,9 +8698,18 @@ async function generateAiImage(event, request = {}) {
     return;
   }
   const conversation = ensureAiImageConversation();
+  const aplusActive = typeof AplusWorkbench !== "undefined" && AplusWorkbench.active(conversation);
+  if (typeof PromptAgent !== 'undefined' && PromptAgent.busy(conversation)) {
+    showToast('图片导演机器人正在处理，请等待当前请求结束'); return;
+  }
+  const aplusAction = aplusActive ? request.aplusAction || "plan" : "";
+  if (aplusActive) AplusWorkbench.save(conversation,$("[data-aplus-workbench]"));
   if (JP25Workbench.reports.has(conversation.id)) { showToast("请先结束当前成图检查"); return; }
   const jp25Action = JP25Workbench.active(conversation) ? request.jp25Action || "all" : "";
-  if (jp25Action) JP25Workbench.save(conversation, $("[data-jp25-workbench]"));
+  if (jp25Action) {
+    JP25Workbench.save(conversation, $("[data-jp25-workbench]"));
+    state.aiImages.jp25ReferenceMode = conversation.jp25Workbench?.referenceMode || "productCopy";
+  }
   const skill = aiImageSkillConfig();
   const intent = $("#ai-image-intent").value.trim();
   let prompt = $("#ai-image-prompt").value.trim();
@@ -8218,16 +8723,17 @@ async function generateAiImage(event, request = {}) {
   conversation.lockLevel = conversation.lockLevel || state.aiImages.lockLevel || skill.defaults?.lockLevel || "strict";
   const intentChangedNow = intent !== String(conversation.userIntent || "").trim();
   const promptChangedNow = prompt !== String(conversation.prompt || "").trim();
+  const verbatimPrompt = Boolean(conversation.verbatimPrompt && !aiImageSuiteActive(conversation) && conversation.templateKey === "main");
   const manualPromptWins = Boolean(
     prompt
     && !aiImagePromptIsStructured(prompt)
     && (promptChangedNow || (conversation.promptManuallyEdited && !intentChangedNow)),
   );
-  const effectiveIntent = manualPromptWins
+  const effectiveIntent = verbatimPrompt || manualPromptWins
     ? prompt
     : intent || (!aiImagePromptIsStructured(prompt) ? prompt : conversation.userIntent || "");
   conversation.userIntent = effectiveIntent;
-  const inferredSuiteKey = aiImageSuiteKeyFromIntent(effectiveIntent);
+  const inferredSuiteKey = verbatimPrompt ? "" : aiImageSuiteKeyFromIntent(effectiveIntent);
   if (!aiImageSuiteActive(conversation) && inferredSuiteKey) {
     const inferredSuiteConfig = aiImageSuiteConfig(inferredSuiteKey);
     conversation.suiteKey = inferredSuiteKey;
@@ -8263,12 +8769,12 @@ async function generateAiImage(event, request = {}) {
   conversation.count = conversation.templateKey === "virtualTryOn"
     ? 1
     : suiteConfig?.count || Number(state.aiImages.count || conversation.count || 1);
-  const needsCompile = !aiImagePromptIsStructured(prompt)
+  const needsCompile = !verbatimPrompt && (!aiImagePromptIsStructured(prompt)
     || !prompt.includes("[User-prompt fidelity lock — highest content priority]")
     || conversation.compiledIntent !== effectiveIntent
     || conversation.skillVersion !== (skill.version || "内置")
     || conversation.templateKey === "codHook"
-    || aiImageSuiteActive(conversation);
+    || aiImageSuiteActive(conversation));
   if (needsCompile) {
     const product = aiImageProductBySku(conversation.productSku);
     prompt = aiImageTemplatePrompt(conversation.templateKey || "main", product, Boolean(conversation.referenceImages?.length), {
@@ -8283,21 +8789,26 @@ async function generateAiImage(event, request = {}) {
   }
   conversation.prompt = prompt;
   conversation.compiledIntent = effectiveIntent;
-  conversation.promptManuallyEdited = false;
+  conversation.promptManuallyEdited = verbatimPrompt;
   conversation.skillId = skill.id || "gpt-image2-sosove";
   conversation.skillVersion = skill.version || "内置";
   try {
-    validateAiImageModeInputs(conversation);
+    validateAiImageModeInputs(conversation,{allowStoredRobotRefs:jp25Action==="plan"||(typeof RobotSuiteBridge!=="undefined"&&RobotSuiteBridge.bound(conversation))});
   } catch (error) {
     showToast(error.message);
     renderAiImageForm();
     return;
   }
+  if(typeof RobotSuiteBridge!=="undefined" && RobotSuiteBridge.bound(conversation)) {
+    try{await recoverRobotSuiteResults(conversation);}
+    catch(error){showToast(error.message);return;}
+  }
   const retryPageIndexes = aiImageSuiteActive(conversation) && Array.isArray(conversation.retryPageIndexes)
     ? [...conversation.retryPageIndexes]
     : [];
   const retryMissingPages = retryPageIndexes.length > 0;
-  const preserveJp25 = ["sample", "remaining"].includes(jp25Action);
+  const preserveJp25 = ["sample", "remaining"].includes(jp25Action) || aplusActive
+    || (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.bound(conversation));
   const existingMaterials = retryMissingPages || preserveJp25 ? [...(conversation.materials || [])] : [];
   const button = $("#ai-image-generate-btn");
   const original = button.textContent;
@@ -8317,10 +8828,14 @@ async function generateAiImage(event, request = {}) {
     && conversation.suitePlanSignature === planSignature
     && conversation.suitePlanVersion === suiteConfig.planVersion
     && companyPromptReady
+    && (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.shouldUse(conversation)
+      ? RobotSuiteBridge.bound(conversation) : JP25Workbench.visualRhythmCurrent?.(conversation) !== false)
+    && jp25Action !== "plan"
   );
   let plannedThisRun = false;
   const requiresCompanyPromptRefresh = companyPromptRequired && (
     !companyPromptReady || conversation.suitePlanVersion !== suiteConfig?.planVersion
+    || (typeof RobotSuiteBridge !== "undefined" && RobotSuiteBridge.shouldUse(conversation) && !RobotSuiteBridge.bound(conversation))
   );
   const requiresCodSuitePlanRefresh = aiImageCodSuiteNeedsPlanRefresh(conversation, suiteConfig);
   if (suiteConfig && (!retryMissingPages || jp25Action || requiresCompanyPromptRefresh || requiresCodSuitePlanRefresh) && !planCurrent) {
@@ -8332,7 +8847,7 @@ async function generateAiImage(event, request = {}) {
       ? "正在生成整套摄影方案与逐页Prompt；本阶段仅调用导演模型"
       : `正在并行生成${suiteConfig.planTitle}，通常约1–3分钟，不消耗生图额度`;
     try {
-      await prepareAiImageSuitePlan(conversation, prompt, effectiveIntent);
+      await prepareAiImageSuitePlan(conversation, prompt, effectiveIntent, request);
       prompt = conversation.prompt || prompt;
     } catch (error) {
       if (isAiImageGenerationAborted(error)) {
@@ -8355,9 +8870,14 @@ async function generateAiImage(event, request = {}) {
       aiImageGenerationStartedAt = 0;
       button.disabled = false;
       button.textContent = original;
-      $("#ai-image-status").textContent = String(error.message||'').includes('策划进度已保存') ? '策划进度已保存，等待继续' : '套图策划失败';
-      conversation.status = "error";
-      conversation.error = conversation.error || `AI 策划失败：${error.message || "未返回可用方案"}`;
+      const planningFailure = aiImagePlanningFailureState(conversation, error);
+      if (planningFailure.reviewStats) conversation.director = {...conversation.director,
+        creativePassStats:{...conversation.director?.creativePassStats,...planningFailure.reviewStats}};
+      $("#ai-image-status").textContent = planningFailure.message;
+      conversation.status = planningFailure.status;
+      conversation.error = planningFailure.status === "planned"
+        ? `${planningFailure.message}；${conversation.error || error.message || ""}`
+        : conversation.error || `AI 策划失败：${error.message || "未返回可用方案"}`;
       syncAiImageStateFromConversation(conversation);
       renderAiImageSidebar();
       renderAiImageResults();
@@ -8367,15 +8887,18 @@ async function generateAiImage(event, request = {}) {
     plannedThisRun = true;
     planCurrent = true;
   }
-  const jp25Targets = preserveJp25
-    ? (jp25Action === "sample" ? JP25Workbench.samples(conversation) : Array.from({ length: 25 }, (_, i) => i + 1))
+  if (aplusActive) conversation.aplusPlannedSettings = AplusWorkbench.settingsKey(conversation);
+  const aplusTargets = aplusActive ? (aplusAction === "sample" ? AplusWorkbench.samples(conversation) : AplusWorkbench.enabled(conversation))
+    .filter(n=>AplusWorkbench.remaining(conversation).includes(n)) : null;
+  const jp25Targets = aplusActive ? null : preserveJp25
+    ? (jp25Action === "sample" ? JP25Workbench.samples(conversation) : Array.from({ length: suiteConfig.count }, (_, i) => i + 1))
       .filter(n => JP25Workbench.remaining(conversation).includes(n)) : null;
-  if (jp25Action === "plan" || (jp25Targets && !jp25Targets.length)) {
-    conversation.status = jp25Action === "plan" ? "planned" : jp25Action === "sample" ? "sampled" : "done";
+  if (aplusAction === "plan" || jp25Action === "plan" || (jp25Targets && !jp25Targets.length) || (aplusTargets && !aplusTargets.length)) {
+    conversation.status = aplusAction === "plan" || jp25Action === "plan" ? "planned" : jp25Action === "sample" ? "sampled" : "done";
     conversation.error = "";
     conversation.remoteSummary = { ...(conversation.remoteSummary || {}),
-      message: jp25Action === "plan" ? "25 页方案已就绪，可在方案总览中调整后试样或生成"
-        : jp25Action === "sample" ? "3 张试样已是当前版本，可继续剩余图片" : "25 张图片已是当前方案版本" };
+      message: aplusActive ? (aplusAction === "plan" ? "A+方案已就绪，请展开模块核对图片、画面与文案，再试三张" : "当前启用模块已完成，无需重复生成") : jp25Action === "plan" ? `${suiteConfig.count} 页方案已就绪，可在方案总览中调整后试样或生成`
+        : jp25Action === "sample" ? "3 张试样已是当前版本，可继续剩余图片" : `${suiteConfig.count} 张图片已是当前方案版本` };
     aiImageGenerationAbortController = null;
     aiImageGenerationStartedAt = 0;
     button.disabled = false;
@@ -8445,8 +8968,8 @@ async function generateAiImage(event, request = {}) {
         conversation,
         prompt,
         effectiveIntent,
-        targetPages: jp25Targets || (retryMissingPages ? retryPageIndexes : Array.from({ length: suiteConfig.count }, (_, index) => index + 1)),
-        sampleOnly: jp25Action === "sample",
+        targetPages: aplusTargets || jp25Targets || (retryMissingPages ? retryPageIndexes : Array.from({ length: suiteConfig.count }, (_, index) => index + 1)),
+        sampleOnly: jp25Action === "sample" || aplusAction === "sample",
         button,
         startedAt,
       });
@@ -8465,7 +8988,7 @@ async function generateAiImage(event, request = {}) {
       formData.append("skillVersion", conversation.skillVersion);
       formData.append("lockLevel", conversation.lockLevel);
       formData.append("templateKey", conversation.templateKey || "");
-      formData.append("useDirector", state.aiImages.director?.enabled && state.aiImages.director?.openImagePromptsEnabled !== false ? "true" : "false");
+      formData.append("useDirector", !verbatimPrompt && state.aiImages.director?.enabled && state.aiImages.director?.openImagePromptsEnabled !== false ? "true" : "false");
       formData.append("codHookType", conversation.codHookType || "hook");
       if (conversation.templateKey === "codHook") {
         formData.append("textPolicy", aiImageCodHookTextPolicy(effectiveIntent, conversation.codHookType || "hook"));
@@ -8502,7 +9025,7 @@ async function generateAiImage(event, request = {}) {
           skillVersion: conversation.skillVersion,
           lockLevel: conversation.lockLevel,
           templateKey: conversation.templateKey || "",
-          useDirector: Boolean(state.aiImages.director?.enabled && state.aiImages.director?.openImagePromptsEnabled !== false),
+          useDirector: Boolean(!verbatimPrompt && state.aiImages.director?.enabled && state.aiImages.director?.openImagePromptsEnabled !== false),
           codHookType: conversation.codHookType || "hook",
           ...(conversation.templateKey === "codHook" ? {
             textPolicy: aiImageCodHookTextPolicy(effectiveIntent, conversation.codHookType || "hook"),
@@ -10449,10 +10972,14 @@ function openDrawer(sku) {
 }
 
 async function api(path, options = {}) {
-  if(options.method==='POST'&&['/api/sku-board/ai-image-suite-plan','/api/sku-board/ai-image-suite-plan-upload','/api/sku-board/ad-launch-ai-image','/api/sku-board/ad-launch-ai-image-edit'].includes(path)){
+  if(options.method==='POST'&&['/api/sku-board/ai-image-suite-plan','/api/sku-board/ai-image-suite-plan-upload','/api/sku-board/ad-launch-ai-image','/api/sku-board/ad-launch-ai-image-edit','/api/sku-board/design-robot/suite-create','/api/sku-board/design-robot/suite-step','/api/sku-board/design-robot/render','/api/sku-board/design-robot/turn'].includes(path)){
     const controller=aiImageGenerationAbortController, conversation=aiImageActiveConversation();
     if(controller&&conversation){
       if(!controller.operationId)controller.operationId=crypto.randomUUID().replaceAll('-','');
+      if(conversation.activeOperationId!==controller.operationId){
+        conversation.cancelRequested=false;
+        if(conversation.remoteSummary)conversation.remoteSummary.cancelled=false;
+      }
       conversation.activeOperationId=controller.operationId;conversation.cancelMessage='';persistAiImageState();
       if(options.body instanceof FormData)options.body.set('operationId',controller.operationId);
       else if(typeof options.body==='string')options={...options,body:JSON.stringify({...JSON.parse(options.body),operationId:controller.operationId})};
@@ -10477,7 +11004,9 @@ async function api(path, options = {}) {
     serviceError.path = path;
     throw serviceError;
   }
-  if (payload.cancelled) throw aiImageGenerationAbortError();
+  if (payload.cancelled) {
+    const error=aiImageGenerationAbortError();error.path=path;error.code='ai_image_job_cancelled';throw error;
+  }
   if (!payload.ok) {
     const remoteError = typeof payload.error === "string"
       ? payload.error.trim()
@@ -10490,6 +11019,7 @@ async function api(path, options = {}) {
     error.status = response.status;
     error.path = path;
     error.requestId = requestId;
+    error.code = payload.errorCode || '';
     if (payload.productAnalysis && typeof payload.productAnalysis === "object" && !Array.isArray(payload.productAnalysis)) error.productAnalysis = payload.productAnalysis;
     if (requestId) error.message = `${error.message}（错误编号：${requestId}）`;
     throw error;
@@ -11048,6 +11578,7 @@ function bindEvents() {
   ]).then(() => showToast("AI 生图配置已刷新")).catch((error) => showToast(error.message)));
   $("#ai-image-recover-btn").addEventListener("click", () => recoverRecentAiImageSuite(false).catch(() => {}));
   $("#ai-image-health-btn").addEventListener("click", () => loadAiImageHealth(false));
+  $("#ai-image-model-refresh")?.addEventListener("click", () => loadAiImageModels(false, true));
   $("#ai-image-node-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-ai-image-node-check]");
     if (!button) return;
@@ -11168,9 +11699,17 @@ function bindEvents() {
     if (taskButton) setAiImageConversation(taskButton.dataset.aiConversation);
   });
   $("#ai-image-results").addEventListener("click", (event) => {
+    const promptAgentButton=event.target.closest('[data-prompt-agent-action]');
+    if(promptAgentButton&&typeof PromptAgent!=='undefined'){
+      const c=ensureAiImageConversation();
+      PromptAgent.action(c,promptAgentButton.dataset.promptAgentAction,promptAgentContext(c),Number(promptAgentButton.dataset.promptAgentPage||0)).catch(error=>showToast(error.message));
+      return;
+    }
+    const aplusButton = event.target.closest("[data-aplus-action]");
+    if (aplusButton) {handleAplusAction(aplusButton.dataset.aplusAction).catch(error=>showToast(error.message));return;}
     const jp25Button = event.target.closest("[data-jp25-action]");
     if (jp25Button) {
-      handleJp25Action(jp25Button.dataset.jp25Action).catch(error => showToast(error.message));
+      handleJp25Action(jp25Button.dataset.jp25Action, Number(jp25Button.dataset.jp25Page || 0)).catch(error => showToast(error.message));
       return;
     }
     if (event.target.closest('[data-agent-upgrade-design]')) {
@@ -11187,7 +11726,9 @@ function bindEvents() {
     const errorActionButton = event.target.closest("[data-ai-error-action]");
     if (errorActionButton) {
       const action = errorActionButton.dataset.aiErrorAction;
-      if (action === "retry") {
+      if (action === "robot-plan") {
+        generateAiImage(null,{jp25Action:"plan"}).catch((error)=>showToast(error.message));
+      } else if (action === "retry") {
         generateAiImage(new Event("submit")).catch((error) => showToast(error.message));
       } else if (action === "count-one") {
         updateAiImageConversation({ count: 1 });
@@ -11258,6 +11799,14 @@ function bindEvents() {
     }
   });
   $("#ai-image-results").addEventListener("input", (event) => {
+    const promptAgentField=event.target.closest('[data-prompt-agent-field]');
+    if(promptAgentField&&typeof PromptAgent!=='undefined'){
+      PromptAgent.input(ensureAiImageConversation(),promptAgentField.dataset.promptAgentField,promptAgentField.value);persistAiImageState();return;
+    }
+    const promptAgentSelect=event.target.closest('[data-prompt-agent-select]');
+    if(promptAgentSelect&&typeof PromptAgent!=='undefined'){
+      PromptAgent.select(ensureAiImageConversation(),Number(promptAgentSelect.dataset.promptAgentSelect),promptAgentSelect.checked);persistAiImageState();renderAiImageResults();return;
+    }
     const jp25Field = event.target.closest("[data-jp25-field]");
     if (jp25Field) {
       const root = jp25Field.closest("[data-jp25-workbench]");

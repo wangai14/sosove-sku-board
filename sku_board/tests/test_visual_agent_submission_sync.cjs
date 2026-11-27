@@ -6,6 +6,7 @@ let requests = [];
 let syncFailure = false;
 const fresh = [{page: 1, agentPrompt: {resolvedPrompt: 'saved'}}];
 const context = {
+  JP25Workbench: require('../static/jp25-workbench.js'),
   aiImageUsesVisualAgents: c => c.agent,
   aiImageSuiteCount: () => 1,
   aiImageGenerationAbortController: null,

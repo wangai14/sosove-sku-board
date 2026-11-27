@@ -129,6 +129,8 @@ class SunburstProductFidelityTests(unittest.TestCase):
             stack.enter_context(patch.object(backend, "chatgpt2api_image_tasks_enabled", return_value=async_api))
             stack.enter_context(patch.object(backend, "chatgpt2api_auth_key", return_value="fixture-token"))
             stack.enter_context(patch.object(backend, "chatgpt2api_base_url", return_value=NODE["baseUrl"]))
+            # This suite exercises image payloads, not live node-model discovery.
+            stack.enter_context(patch.object(backend, "chatgpt2api_sync_image_node", return_value=dict(NODE)))
             stack.enter_context(patch.object(backend, "generate_ai_image_tasks_with_transient_retry", side_effect=run_async))
             stack.enter_context(patch.object(backend, "image_bytes_list_from_chatgpt2api_response", return_value=[RESULT_IMAGE]))
             stack.enter_context(patch("requests.Session", return_value=session))

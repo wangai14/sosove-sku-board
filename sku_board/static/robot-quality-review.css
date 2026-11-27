@@ -1,0 +1,14 @@
+/* Additive result-review panel: inherit the existing readable editorial type. */
+.quality-review{margin:20px 0;padding:20px;border:1px solid #bfd0c9;border-radius:12px;background:#f8fbf9;color:#203e36;font-family:inherit;overflow-wrap:anywhere}
+.quality-review p,.quality-review li{font-size:15px;line-height:1.85;color:#28443c}
+.quality-heading,.quality-check-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.quality-heading h4{font-size:19px;line-height:1.6;margin:0}.quality-version{font-size:14px!important}
+.quality-badge{display:inline-block;padding:4px 10px;border:1px solid #b9ccc4;border-radius:5px;background:#edf4f0;color:#244a3d;font-size:14px;line-height:1.6;font-weight:650}
+.quality-badge[data-quality-status="needs_attention"],.quality-badge[data-quality-status="issue_found"]{color:#8a2c22;background:#fff0ec;border-color:#dca79e}
+.quality-badge[data-quality-status="evidence_pending"],.quality-badge[data-quality-status="needs_evidence"],.quality-badge[data-quality-status="not_visible"]{color:#78500b;background:#fff7e6;border-color:#d4bc8e}
+.quality-badge[data-quality-status="not_assessed"],.quality-badge[data-quality-status="not_applicable"]{color:#47565c;background:#edf0f2;border-color:#bdc8cd}
+.quality-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}.quality-groups>div{padding:12px;background:#fff;border:1px solid #d5dfda;border-radius:7px}.quality-groups strong{display:block;font-size:16px;margin-bottom:10px}
+.quality-review details{border-top:1px solid #cbd9d2;padding:12px 0}.quality-review summary{font-size:16px;line-height:1.8;font-weight:650;cursor:pointer}.quality-review summary:focus-visible{outline:3px solid #397e68;outline-offset:4px}
+.quality-checks{padding-left:24px}.quality-checks>li{padding:14px 0;border-bottom:1px solid #d7e1db}.quality-checks p{margin:8px 0}.quality-review small{display:block;font-size:13px;line-height:1.8;color:#445d52}
+.quality-copy{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:14px 0}.quality-copy ul{padding-left:22px}.quality-size-warning{border-left:3px solid #ad6b17;padding-left:12px}
+@media(max-width:720px){.quality-review{padding:15px}.quality-groups,.quality-copy{grid-template-columns:1fr}.quality-heading{align-items:flex-start}}

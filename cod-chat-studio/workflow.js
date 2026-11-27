@@ -2,7 +2,7 @@
   const marketLockVersion='selected-market-v1-20260912';
   function needsMarketRefresh(state){return !!state.pages?.length&&suite(state).key!=='jp-landing-page-25'&&(state.marketLockVersion!==marketLockVersion||state.plannedCountry!==state.country);}
   const markets=Object.freeze([
-    ['KR','韩国 / 韩文'],['JP','日本 / 日文'],['US','美国 / 英语'],['GB','英国 / 英语'],
+    ['KR','韩国 / 韩文'],['JP','日本 / 日文'],['CN','中国 / 简体中文'],['US','美国 / 英语'],['GB','英国 / 英语'],
     ['DE','德国 / 德语'],['HU','匈牙利 / 匈牙利语'],['PL','波兰 / 波兰语'],
     ['ES','西班牙 / 西班牙语'],['MX','墨西哥 / 西班牙语'],['FR','法国 / 法语'],
     ['CZ','捷克 / 捷克语'],['TW','台湾 / 繁体中文'],['HK','香港 / 香港繁体中文'],
